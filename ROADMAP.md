@@ -1,6 +1,6 @@
 # Aeven — Roadmap Oficial
 
-Navegador nativo Windows escrito em **Blood 0.0.26** + **D3D12/DirectWrite (`ui`)** + **WebView2 (C puro `COBJMACROS`)** + **SQLite (`bsqlite`)**.
+Navegador nativo Windows escrito em **Blood 0.0.28** + **D3D12/DirectWrite (`ui`)** + **WebView2 (C puro `COBJMACROS`)** + **SQLite (`bsqlite`)**.
 
 ## Fase 1 — v0.1 (Concluída)
 - [x] Shell nativo Windows sem terminal (titlebar unificada, hit-test de abas, 4 temas: `BloodDark`, `ChromeDark`, `OledBlack`, `Light`)

@@ -1,6 +1,6 @@
 # Aeven
 
-A lightweight, native Windows browser built with **[Blood](https://github.com/anomalyco/blood)** (`0.0.26`), **D3D12 / DirectWrite (`ui`)**, **WebView2** (pure C `COBJMACROS`), and **SQLite** (`bsqlite`).
+A lightweight, native Windows browser built with **[Blood](https://github.com/anomalyco/blood)** (`0.0.28`), **D3D12 / DirectWrite (`ui`)**, **WebView2** (pure C `COBJMACROS`), and **SQLite** (`bsqlite`).
 
 > Navegador nativo leve para Windows escrito em **Blood**, com interface D3D12/DirectWrite, motor WebView2 e persistência local em SQLite.
 
@@ -25,7 +25,7 @@ Grab the latest Windows x64 zip from [Releases](https://github.com/Naraku15/aeve
 
 ## Build from source
 
-Requires **Blood `0.0.26`** (currently targeted by `workspace.blood`) with the Windows toolchain (`clang` / `lld-link` / Windows SDK).
+Requires **Blood `0.0.28`** (currently targeted by `workspace.blood`) with the Windows toolchain (`clang` / `lld-link` / Windows SDK).
 
 ```powershell
 blood build app

@@ -4,7 +4,7 @@ Package {
     entry: "app.main"
     deps: [
         Dep { name: "shields", source: .Path { path: "../pkg/shields" } }
-        Dep { name: "store", source: .Path { path: "../pkg/store" }, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "store", source: .Path { path: "../pkg/store" }, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "core", source: .Path { path: "../pkg/core" } }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
