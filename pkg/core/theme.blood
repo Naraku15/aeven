@@ -1,0 +1,279 @@
+namespace core
+
+@derive(Eq, Show, Copy)
+pub enum ThemeId {
+    BloodDark
+    ChromeDark
+    OledBlack
+    Light
+}
+
+@derive(Eq, Show, Copy)
+pub enum AppIconId {
+    Eclipse
+    Garnet
+    Capillary
+    EclipseClean
+    GarnetClean
+    CapillaryClean
+    ShieldGlass
+    ShieldBlood
+    ShieldCrimson
+    EmblemRuby
+}
+
+@derive(Eq, Show, Copy)
+pub enum UiIconStyle {
+    BloodGlass
+    ObsidianBlade
+    RubyTitanium
+}
+
+pub fn UiIconStyle.to_str(id: UiIconStyle) -> str {
+    match id {
+        UiIconStyle.BloodGlass => "blood_glass"
+        UiIconStyle.ObsidianBlade => "obsidian_blade"
+        UiIconStyle.RubyTitanium => "ruby_titanium"
+    }
+}
+
+pub fn UiIconStyle.from_str(s: str) -> UiIconStyle {
+    if s == "blood_glass" { UiIconStyle.BloodGlass }
+    else if s == "obsidian_blade" { UiIconStyle.ObsidianBlade }
+    else { UiIconStyle.RubyTitanium }
+}
+
+pub fn UiIconStyle.display_name(id: UiIconStyle) -> str {
+    match id {
+        UiIconStyle.BloodGlass => "Vidro & Sangue"
+        UiIconStyle.ObsidianBlade => "Aço Facetado"
+        UiIconStyle.RubyTitanium => "Titânio Rubi"
+    }
+}
+
+pub fn UiIconStyle.to_u32(id: UiIconStyle) -> u32 {
+    match id {
+        UiIconStyle.BloodGlass => 0u32
+        UiIconStyle.ObsidianBlade => 1u32
+        UiIconStyle.RubyTitanium => 2u32
+    }
+}
+
+pub fn AppIconId.to_str(id: AppIconId) -> str {
+    match id {
+        AppIconId.Eclipse => "eclipse"
+        AppIconId.Garnet => "garnet"
+        AppIconId.Capillary => "capillary"
+        AppIconId.EclipseClean => "eclipse_clean"
+        AppIconId.GarnetClean => "garnet_clean"
+        AppIconId.CapillaryClean => "capillary_clean"
+        AppIconId.ShieldGlass => "shield_glass"
+        AppIconId.ShieldBlood => "shield_blood"
+        AppIconId.ShieldCrimson => "shield_crimson"
+        AppIconId.EmblemRuby => "emblem_ruby"
+    }
+}
+
+pub fn AppIconId.from_str(s: str) -> AppIconId {
+    if s == "eclipse" { AppIconId.Eclipse }
+    else if s == "garnet" { AppIconId.Garnet }
+    else if s == "capillary" { AppIconId.Capillary }
+    else if s == "eclipse_clean" { AppIconId.EclipseClean }
+    else if s == "garnet_clean" { AppIconId.GarnetClean }
+    else if s == "capillary_clean" { AppIconId.CapillaryClean }
+    else if s == "shield_glass" { AppIconId.ShieldGlass }
+    else if s == "shield_blood" { AppIconId.ShieldBlood }
+    else if s == "shield_crimson" { AppIconId.ShieldCrimson }
+    else { AppIconId.EmblemRuby }
+}
+
+pub fn AppIconId.display_name(id: AppIconId) -> str {
+    match id {
+        AppIconId.Eclipse => "Eclipse"
+        AppIconId.Garnet => "Garnet"
+        AppIconId.Capillary => "Capillary"
+        AppIconId.EclipseClean => "Eclipse Clean"
+        AppIconId.GarnetClean => "Garnet Clean"
+        AppIconId.CapillaryClean => "Capillary Clean"
+        AppIconId.ShieldGlass => "V4 Vidro"
+        AppIconId.ShieldBlood => "V4 Padrão"
+        AppIconId.ShieldCrimson => "V4 Sangue"
+        AppIconId.EmblemRuby => "Emblema Rubi"
+    }
+}
+
+pub fn AppIconId.to_u32(id: AppIconId) -> u32 {
+    match id {
+        AppIconId.Eclipse => 0u32
+        AppIconId.Garnet => 1u32
+        AppIconId.Capillary => 2u32
+        AppIconId.EclipseClean => 3u32
+        AppIconId.GarnetClean => 4u32
+        AppIconId.CapillaryClean => 5u32
+        AppIconId.ShieldGlass => 6u32
+        AppIconId.ShieldBlood => 7u32
+        AppIconId.ShieldCrimson => 8u32
+        AppIconId.EmblemRuby => 9u32
+    }
+}
+
+pub fn ThemeId.to_str(id: ThemeId) -> str {
+    match id {
+        ThemeId.BloodDark => "blood_dark"
+        ThemeId.ChromeDark => "chrome_dark"
+        ThemeId.OledBlack => "oled_black"
+        ThemeId.Light => "light"
+    }
+}
+
+pub fn ThemeId.from_str(s: str) -> ThemeId {
+    if s == "chrome_dark" { ThemeId.ChromeDark }
+    else if s == "oled_black" { ThemeId.OledBlack }
+    else if s == "light" { ThemeId.Light }
+    else { ThemeId.BloodDark }
+}
+
+pub fn ThemeId.is_light(id: ThemeId) -> bool {
+    match id {
+        ThemeId.Light => true
+        _ => false
+    }
+}
+
+pub fn ThemeId.display_name(id: ThemeId) -> str {
+    match id {
+        ThemeId.BloodDark => "Blood Dark"
+        ThemeId.ChromeDark => "Chrome Dark"
+        ThemeId.OledBlack => "OLED Black"
+        ThemeId.Light => "Light"
+    }
+}
+
+@derive(Eq, Show, Copy)
+pub struct Rgba {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+priv fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+    Rgba { r: r, g: g, b: b, a: 255u8 }
+}
+
+@derive(Copy)
+pub struct ThemePalette {
+    pub window_bg: Rgba
+    pub tabbar_bg: Rgba
+    pub tab_active_bg: Rgba
+    pub tab_inactive_bg: Rgba
+    pub tab_hover_bg: Rgba
+    pub toolbar_bg: Rgba
+    pub omnibox_bg: Rgba
+    pub omnibox_border: Rgba
+    pub omnibox_focus_border: Rgba
+    pub surface_bg: Rgba
+    pub panel_bg: Rgba
+    pub border: Rgba
+    pub accent: Rgba
+    pub text_on_accent: Rgba
+    pub text_primary: Rgba
+    pub text_muted: Rgba
+    pub danger: Rgba
+    pub shields_ok: Rgba
+    pub private_bar_bg: Rgba
+    pub private_badge_bg: Rgba
+}
+
+pub fn palette_for(id: ThemeId) -> ThemePalette {
+    match id {
+        ThemeId.BloodDark => ThemePalette {
+            window_bg: rgb(20u8, 21u8, 24u8),
+            tabbar_bg: rgb(20u8, 21u8, 24u8),
+            tab_active_bg: rgb(28u8, 30u8, 36u8),
+            tab_inactive_bg: rgb(20u8, 21u8, 24u8),
+            tab_hover_bg: rgb(46u8, 49u8, 59u8),
+            toolbar_bg: rgb(28u8, 30u8, 36u8),
+            omnibox_bg: rgb(20u8, 21u8, 24u8),
+            omnibox_border: rgb(42u8, 45u8, 54u8),
+            omnibox_focus_border: rgb(217u8, 74u8, 43u8),
+            surface_bg: rgb(33u8, 35u8, 42u8),
+            panel_bg: rgb(25u8, 27u8, 32u8),
+            border: rgb(42u8, 45u8, 54u8),
+            accent: rgb(217u8, 74u8, 43u8),
+            text_on_accent: rgb(255u8, 255u8, 255u8),
+            text_primary: rgb(242u8, 244u8, 248u8),
+            text_muted: rgb(156u8, 163u8, 175u8),
+            danger: rgb(239u8, 68u8, 68u8),
+            shields_ok: rgb(34u8, 197u8, 94u8),
+            private_bar_bg: rgb(36u8, 24u8, 46u8),
+            private_badge_bg: rgb(107u8, 33u8, 168u8),
+        }
+        ThemeId.ChromeDark => ThemePalette {
+            window_bg: rgb(32u8, 33u8, 36u8),
+            tabbar_bg: rgb(32u8, 33u8, 36u8),
+            tab_active_bg: rgb(53u8, 54u8, 58u8),
+            tab_inactive_bg: rgb(32u8, 33u8, 36u8),
+            tab_hover_bg: rgb(64u8, 66u8, 72u8),
+            toolbar_bg: rgb(53u8, 54u8, 58u8),
+            omnibox_bg: rgb(32u8, 33u8, 36u8),
+            omnibox_border: rgb(60u8, 64u8, 67u8),
+            omnibox_focus_border: rgb(138u8, 180u8, 248u8),
+            surface_bg: rgb(48u8, 50u8, 56u8),
+            panel_bg: rgb(38u8, 40u8, 44u8),
+            border: rgb(60u8, 64u8, 67u8),
+            accent: rgb(138u8, 180u8, 248u8),
+            text_on_accent: rgb(20u8, 24u8, 32u8),
+            text_primary: rgb(232u8, 234u8, 237u8),
+            text_muted: rgb(154u8, 160u8, 166u8),
+            danger: rgb(242u8, 139u8, 130u8),
+            shields_ok: rgb(129u8, 201u8, 149u8),
+            private_bar_bg: rgb(40u8, 32u8, 52u8),
+            private_badge_bg: rgb(103u8, 58u8, 183u8),
+        }
+        ThemeId.OledBlack => ThemePalette {
+            window_bg: rgb(0u8, 0u8, 0u8),
+            tabbar_bg: rgb(0u8, 0u8, 0u8),
+            tab_active_bg: rgb(13u8, 14u8, 17u8),
+            tab_inactive_bg: rgb(0u8, 0u8, 0u8),
+            tab_hover_bg: rgb(32u8, 35u8, 43u8),
+            toolbar_bg: rgb(13u8, 14u8, 17u8),
+            omnibox_bg: rgb(0u8, 0u8, 0u8),
+            omnibox_border: rgb(28u8, 30u8, 36u8),
+            omnibox_focus_border: rgb(224u8, 90u8, 58u8),
+            surface_bg: rgb(19u8, 21u8, 26u8),
+            panel_bg: rgb(11u8, 12u8, 15u8),
+            border: rgb(28u8, 30u8, 36u8),
+            accent: rgb(224u8, 90u8, 58u8),
+            text_on_accent: rgb(255u8, 255u8, 255u8),
+            text_primary: rgb(245u8, 247u8, 250u8),
+            text_muted: rgb(148u8, 154u8, 166u8),
+            danger: rgb(239u8, 68u8, 68u8),
+            shields_ok: rgb(34u8, 197u8, 94u8),
+            private_bar_bg: rgb(22u8, 12u8, 32u8),
+            private_badge_bg: rgb(126u8, 34u8, 206u8),
+        }
+        ThemeId.Light => ThemePalette {
+            window_bg: rgb(241u8, 243u8, 244u8),
+            tabbar_bg: rgb(222u8, 225u8, 230u8),
+            tab_active_bg: rgb(255u8, 255u8, 255u8),
+            tab_inactive_bg: rgb(222u8, 225u8, 230u8),
+            tab_hover_bg: rgb(214u8, 218u8, 224u8),
+            toolbar_bg: rgb(255u8, 255u8, 255u8),
+            omnibox_bg: rgb(241u8, 243u8, 244u8),
+            omnibox_border: rgb(218u8, 220u8, 224u8),
+            omnibox_focus_border: rgb(199u8, 62u8, 34u8),
+            surface_bg: rgb(255u8, 255u8, 255u8),
+            panel_bg: rgb(247u8, 248u8, 250u8),
+            border: rgb(218u8, 220u8, 224u8),
+            accent: rgb(199u8, 62u8, 34u8),
+            text_on_accent: rgb(255u8, 255u8, 255u8),
+            text_primary: rgb(32u8, 33u8, 36u8),
+            text_muted: rgb(95u8, 99u8, 104u8),
+            danger: rgb(217u8, 48u8, 37u8),
+            shields_ok: rgb(24u8, 128u8, 56u8),
+            private_bar_bg: rgb(237u8, 231u8, 246u8),
+            private_badge_bg: rgb(106u8, 27u8, 154u8),
+        }
+    }
+}

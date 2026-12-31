@@ -1,0 +1,747 @@
+namespace app
+
+priv fn sample_view_state(url: str, theme: core.ThemeId, sidebar: bool, drawer: core.DrawerKind) -> WindowViewState {
+    let tab = TabSnap {
+        id: 1u64
+        url: url.clone()
+        title: if core.is_internal_url(url) { "Nova aba" } else { "Example" }
+        pinned: false
+        audible: false
+        loading: false
+        hibernated: false
+        can_go_back: false
+        can_go_forward: false
+        blocked_count: 3u64
+        blocked_hosts: ["doubleclick.net"]
+    }
+    let omni = ui.TextField {}
+    if !core.is_internal_url(url) { omni.set(url.clone()) }
+    WindowViewState {
+        window_id: 1u64
+        theme
+        tabs: [move tab]
+        active_tab_id: 1u64
+        active_url: url.clone()
+        active_host: shields.extract_host(url)
+        active_blocked: 3u64
+        active_blocked_hosts: ["doubleclick.net"]
+        omnibox_field: move omni
+        sidebar_open: sidebar
+        drawer
+    }
+}
+
+test "shell_ui renders all 4 themes cleanly in headless mode" {
+    let themes = [
+        core.ThemeId.BloodDark,
+        core.ThemeId.ChromeDark,
+        core.ThemeId.OledBlack,
+        core.ThemeId.Light,
+    ]
+    for th in themes {
+        let sh = ui.Window.headless(if th.is_light() { .Light } else { .Dark })
+        let scene = ui.Scene.new<UiMsg>(1200.0, 800.0)
+        let ws = sample_view_state(core.NEWTAB_URL, th, false, core.DrawerKind.None)
+        let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+        // New Tab Page uses 100% D3D12 UI without allocating a WebView2 surface
+        assert scene.surface(WEBVIEW_SLOT) is .None
+    }
+}
+
+test "shell_ui mounts webview surface and shrinks width when sidebar and drawer open" {
+    let sh = ui.Window.headless(.Dark)
+    let scene = ui.Scene.new<UiMsg>(1200.0, 800.0)
+
+    let ws_full = sample_view_state("https://example.com", core.ThemeId.BloodDark, false, core.DrawerKind.None)
+    let _ = scene.step_outline_with(ws_full, mut sh, ui.OutlineText {}, draw_window)
+    let .Some(sp_full) = scene.surface(WEBVIEW_SLOT) else {
+        assert false
+        return
+    }
+    assert sp_full.visible
+    assert sp_full.rect.w > 1190.0
+
+    let ws_docked = sample_view_state("https://example.com", core.ThemeId.BloodDark, true, core.DrawerKind.Shields)
+    scene.invalidate()
+    let _ = scene.step_outline_with(ws_docked, mut sh, ui.OutlineText {}, draw_window)
+    let .Some(sp_docked) = scene.surface(WEBVIEW_SLOT) else {
+        assert false
+        return
+    }
+    assert sp_docked.visible
+    // Sidebar (260) + Drawer (320) = 580 pt docked reduction -> 1200 - 580 = 620 pt
+    assert sp_docked.rect.x >= 259.0 && sp_docked.rect.x <= 261.0
+    assert sp_docked.rect.w >= 618.0 && sp_docked.rect.w <= 622.0
+}
+
+test "omnibox_field_id matches mounted text_field and select_all replaces full URL" {
+    let sh = ui.Window.headless(.Dark)
+    let scene = ui.Scene.new<UiMsg>(1200.0, 800.0)
+    let ws = sample_view_state("https://www.youtube.com/watch?v=abc", core.ThemeId.BloodDark, false, core.DrawerKind.None)
+    let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+
+    ws.omnibox_field.select_all()
+    ui.dispatch_with(
+        mut scene,
+        mut ws,
+        UiMsg.FocusOmnibox,
+        draw_window,
+        { _s, move _m, move cmds =>
+            cmds.focus(omnibox_field_id())
+            move cmds
+        },
+    )
+    assert scene.focused() == omnibox_field_id()
+    assert ws.omnibox_field.selected() == "https://www.youtube.com/watch?v=abc"
+
+    scene.input_with(
+        mut ws,
+        ui.Input.Key { key: ui.KeyIn.Char { ch: 'g' } },
+        draw_window,
+        { mut s, move msg, move cmds =>
+            if msg is UiMsg.OmniboxChange { change } {
+                let _ = s.omnibox_field.apply_change(change)
+            }
+            move cmds
+        },
+    )
+    assert ws.omnibox_field.value == "g"
+}
+
+test "shell_ui renders Settings icon selector across all 10 AppIconId variants" {
+    let icons = [
+        core.AppIconId.EmblemRuby,
+        core.AppIconId.Eclipse,
+        core.AppIconId.Garnet,
+        core.AppIconId.Capillary,
+        core.AppIconId.EclipseClean,
+        core.AppIconId.GarnetClean,
+        core.AppIconId.CapillaryClean,
+        core.AppIconId.ShieldGlass,
+        core.AppIconId.ShieldBlood,
+        core.AppIconId.ShieldCrimson,
+    ]
+    let img_ec = match ui.ExternalSlot.new(1u32) {
+        .Some(s) => ui.ImageId.external(s)
+        .None => ui.ImageId.none()
+    }
+    let img_ga = match ui.ExternalSlot.new(2u32) {
+        .Some(s) => ui.ImageId.external(s)
+        .None => ui.ImageId.none()
+    }
+    let img_cp = match ui.ExternalSlot.new(3u32) {
+        .Some(s) => ui.ImageId.external(s)
+        .None => ui.ImageId.none()
+    }
+    let icon_set = AppIconSet {
+        eclipse: img_ec
+        garnet: img_ga
+        capillary: img_cp
+        eclipse_clean: img_ec
+        garnet_clean: img_ga
+        capillary_clean: img_cp
+        shield_glass: img_ec
+        shield_blood: img_ga
+        shield_crimson: img_cp
+        emblem_ruby: img_ec
+    }
+    for ic in icons {
+        // With non-zero ImageIds
+        let sh = ui.Window.headless(.Dark)
+        let scene = ui.Scene.new<UiMsg>(1200.0, 800.0)
+        let ws = sample_view_state("https://example.com", core.ThemeId.BloodDark, false, core.DrawerKind.Settings)
+        ws.app_icon = ic
+        ws.app_icons = icon_set
+        let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+        assert scene.surface(WEBVIEW_SLOT) is .Some(_)
+        let ic_card = ui.key("aeven_root")
+            .child("body")
+            .child("right_drawer")
+            .child("cfg_scroll")
+            .child("cfg_card_icon")
+        assert scene.rect_of(ic_card.child("ic_row0").child("ic_emblem_ruby")) is .Some(_)
+
+        // With ImageId.none()
+        let sh_none = ui.Window.headless(.Dark)
+        let scene_none = ui.Scene.new<UiMsg>(1200.0, 800.0)
+        let ws_none = sample_view_state(core.NEWTAB_URL, core.ThemeId.BloodDark, false, core.DrawerKind.Settings)
+        ws_none.app_icon = ic
+        ws_none.app_icons = AppIconSet {}
+        let _ = scene_none.step_outline_with(ws_none, mut sh_none, ui.OutlineText {}, draw_window)
+        assert scene_none.surface(WEBVIEW_SLOT) is .None
+    }
+}
+
+priv struct TestOmniHarness {
+    pub ws: WindowViewState
+    pub ptr: OmniboxPointerState = OmniboxPointerState {}
+    pub down_was_unfocused: bool = false
+}
+
+priv fn draw_omni_harness(h: TestOmniHarness, mut v: ui.View<UiMsg>) {
+    draw_window(h.ws, mut v)
+}
+
+priv fn pump_omni_msg(mut h: TestOmniHarness, move msg: UiMsg, move cmds: ui.Cmds<UiMsg>) -> ui.Cmds<UiMsg> needs { ui.WindowHost } {
+    match move msg {
+        UiMsg.OmniboxChange { change } => {
+            let _ = h.ws.omnibox_field.apply_change(change)
+        }
+        UiMsg.OmniboxPointerDown { x, rect_w, clicks, shift, time_ns } => {
+            h.ws.omnibox_ptr_down = true
+            h.ws.omnibox_dirty = true
+            let was_unfoc = h.down_was_unfocused
+            h.down_was_unfocused = false
+            apply_omnibox_pointer_down(mut h.ws.omnibox_field, mut h.ptr, 0u64, x, rect_w, clicks, shift, time_ns, was_unfoc)
+        }
+        UiMsg.OmniboxPointerMove { x, rect_w } => {
+            if h.ws.omnibox_ptr_down {
+                apply_omnibox_pointer_move(mut h.ws.omnibox_field, mut h.ptr, 0u64, x, rect_w)
+            }
+        }
+        UiMsg.OmniboxPointerUp { x: _, rect_w } => {
+            if h.ws.omnibox_ptr_down {
+                h.ws.omnibox_ptr_down = false
+                apply_omnibox_pointer_up(mut h.ws.omnibox_field, mut h.ptr, 0u64, rect_w)
+            }
+        }
+        UiMsg.OmniboxPointerCancel => {
+            h.ws.omnibox_ptr_down = false
+            h.ws.omnibox_field.release()
+            h.ptr.dragged = false
+            h.ptr.select_all_on_up = false
+        }
+        _ => ()
+    }
+    move cmds
+}
+
+test "omnibox mouse drag selects partial URL and typing replaces selection" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let scene = ui.Scene.new<UiMsg>(1200.0, 800.0)
+        let h = TestOmniHarness {
+            ws: sample_view_state("https://www.youtube.com/watch?v=abc", core.ThemeId.BloodDark, false, core.DrawerKind.None)
+        }
+        h.ws.omnibox_field.layout(0u64, omnibox_field_font(), 520.0)
+        let _ = scene.step_outline_with(h, mut sh, ui.OutlineText {}, draw_omni_harness)
+        let .Some(rect) = scene.rect_of(omnibox_field_id()) else {
+            assert false
+            return
+        }
+        let cy = rect.y + (rect.h * 0.5)
+
+        // 1) Unfocused click without drag -> selects entire URL on Up
+        h.down_was_unfocused = true
+        let click_x = rect.x + 40.0
+        scene.input_with(mut h, ui.Input.Down { x: click_x, y: cy }, draw_omni_harness, pump_omni_msg)
+        scene.input_with(mut h, ui.Input.Up { x: click_x, y: cy }, draw_omni_harness, pump_omni_msg)
+        assert scene.focused() == omnibox_field_id()
+        assert h.ws.omnibox_field.selected() == "https://www.youtube.com/watch?v=abc"
+
+        // Re-step so scene mirrors the updated field selection and stops
+        let _ = scene.step_outline_with(h, mut sh, ui.OutlineText {}, draw_omni_harness)
+
+        // 2) Focused click + drag -> selects strict substring of URL
+        h.down_was_unfocused = false
+        let x1 = rect.x + 60.0
+        let x2 = rect.x + 145.0
+        scene.input_with(mut h, ui.Input.Down { x: x1, y: cy }, draw_omni_harness, pump_omni_msg)
+        scene.input_with(mut h, ui.Input.Move { x: x2, y: cy }, draw_omni_harness, pump_omni_msg)
+        scene.input_with(mut h, ui.Input.Up { x: x2, y: cy }, draw_omni_harness, pump_omni_msg)
+        let partial = h.ws.omnibox_field.selected()
+        assert !partial.is_empty()
+        assert partial.len() < h.ws.omnibox_field.value.len()
+
+        // 3) Step and type 'X' -> replaces only the dragged slice, preserving prefix and suffix
+        let _ = scene.step_outline_with(h, mut sh, ui.OutlineText {}, draw_omni_harness)
+        scene.input_with(mut h, ui.Input.Key { key: ui.KeyIn.Char { ch: 'X' } }, draw_omni_harness, pump_omni_msg)
+        assert h.ws.omnibox_field.value.contains("X")
+        assert h.ws.omnibox_field.value.starts_with("https://")
+        assert h.ws.omnibox_field.value.ends_with("abc")
+    }
+}
+
+test "omnibox unfocused drag selects partial text immediately without clobbering to select_all" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let scene = ui.Scene.new<UiMsg>(1200.0, 800.0)
+        let h = TestOmniHarness {
+            ws: sample_view_state("https://github.com/anomalyco/blood", core.ThemeId.BloodDark, false, core.DrawerKind.None)
+        }
+        h.ws.omnibox_field.layout(0u64, omnibox_field_font(), 520.0)
+        let _ = scene.step_outline_with(h, mut sh, ui.OutlineText {}, draw_omni_harness)
+        let .Some(rect) = scene.rect_of(omnibox_field_id()) else {
+            assert false
+            return
+        }
+        let cy = rect.y + (rect.h * 0.5)
+
+        h.down_was_unfocused = true
+        let x1 = rect.x + 55.0
+        let x2 = rect.x + 135.0
+        scene.input_with(mut h, ui.Input.Down { x: x1, y: cy }, draw_omni_harness, pump_omni_msg)
+        scene.input_with(mut h, ui.Input.Move { x: x2, y: cy }, draw_omni_harness, pump_omni_msg)
+        scene.input_with(mut h, ui.Input.Up { x: x2, y: cy }, draw_omni_harness, pump_omni_msg)
+
+        let sel = h.ws.omnibox_field.selected()
+        assert !sel.is_empty()
+        assert sel != "https://github.com/anomalyco/blood"
+        assert sel.len() < h.ws.omnibox_field.value.len()
+    }
+}
+
+test "shell_ui renders tab favicons and default browser settings toggles" {
+    let fav_img = match ui.ExternalSlot.new(10u32) {
+        .Some(s) => ui.ImageId.external(s)
+        .None => ui.ImageId.none()
+    }
+    let app_img = match ui.ExternalSlot.new(1u32) {
+        .Some(s) => ui.ImageId.external(s)
+        .None => ui.ImageId.none()
+    }
+    let t1 = TabSnap {
+        id: 1u64
+        url: core.NEWTAB_URL
+        title: "Nova aba"
+        pinned: false
+        audible: false
+        loading: false
+        hibernated: false
+        can_go_back: false
+        can_go_forward: false
+        blocked_count: 0u64
+        blocked_hosts: []
+        favicon: ui.ImageId.none()
+    }
+    let t2 = TabSnap {
+        id: 2u64
+        url: "https://github.com"
+        title: "GitHub"
+        pinned: false
+        audible: false
+        loading: false
+        hibernated: false
+        can_go_back: true
+        can_go_forward: false
+        blocked_count: 2u64
+        blocked_hosts: ["tracker.example"]
+        favicon: fav_img
+    }
+    let t3 = TabSnap {
+        id: 3u64
+        url: "https://www.youtube.com"
+        title: "YouTube"
+        pinned: true
+        audible: true
+        loading: false
+        hibernated: false
+        can_go_back: false
+        can_go_forward: false
+        blocked_count: 5u64
+        blocked_hosts: []
+        favicon: ui.ImageId.none()
+    }
+    let ws = WindowViewState {
+        window_id: 1u64
+        theme: core.ThemeId.BloodDark
+        app_icons: AppIconSet { eclipse: app_img }
+        tabs: [move t1, move t2, move t3]
+        active_tab_id: 2u64
+        active_url: "https://github.com"
+        active_host: "github.com"
+        sidebar_open: true
+        sidebar_tab: core.SidebarTab.Tabs
+        drawer: core.DrawerKind.Settings
+        default_proto_mask: WV_PROTO_HTTP | WV_PROTO_HTTPS
+        default_status_bits: WV_DEF_REG_APP | WV_DEF_REG_HTTP | WV_DEF_REG_HTTPS | WV_DEF_IS_DEF_HTTP | WV_DEF_IS_DEF_HTTPS
+        default_status_note: "Registrado no Windows!"
+    }
+    let sh = ui.Window.headless(.Dark)
+    let scene = ui.Scene.new<UiMsg>(1280.0, 800.0)
+    let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+    assert scene.surface(WEBVIEW_SLOT) is .Some(_)
+}
+
+test "shell_ui renders Shields 2.0 drawer with filter lists, blocked entries, and domain overrides" {
+    let ws = sample_view_state("https://example.com", core.ThemeId.BloodDark, false, core.DrawerKind.Shields)
+    ws.shields_total_rules = 42150u64
+    ws.shields_loaded_sources = 3u64
+    ws.shields_updating = false
+    ws.shields_status_msg = "Listas atualizadas."
+    ws.active_blocked_entries = [
+        core.BlockedDomainEntry { host: "doubleclick.net", count: 5u64 },
+        core.BlockedDomainEntry { host: "tracker.example.org", count: 2u64 },
+    ]
+    ws.domain_overrides = [
+        store.DomainRuleRow { host: "doubleclick.net", action: "allow" },
+        store.DomainRuleRow { host: "ads.example.com", action: "block" },
+    ]
+    let sh = ui.Window.headless(.Dark)
+    let scene = ui.Scene.new<UiMsg>(1280.0, 800.0)
+    let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+    assert scene.surface(WEBVIEW_SLOT) is .Some(_)
+    let sh_btn_id = ui.key("aeven_root").child("toolbar").child("btn_shields")
+    assert scene.rect_of(sh_btn_id) is .Some(_)
+    assert scene.rect_of(sh_btn_id.child("sh_cnt")) is .None
+    let drawer_cnt_id = ui.key("aeven_root").child("body").child("right_drawer").child("sh_summary").child("sh_cnt")
+    assert scene.rect_of(drawer_cnt_id) is .Some(_)
+}
+
+test "vertical tabs + groups + omnibox autocomplete + shields button render cleanly" {
+    let t1 = TabSnap {
+        id: 1u64
+        url: "https://youtube.com"
+        title: "YouTube"
+        pinned: false
+        group_id: 1u64
+        audible: true
+        loading: false
+        hibernated: false
+        can_go_back: false
+        can_go_forward: false
+        blocked_count: 7u64
+        blocked_hosts: ["doubleclick.net"]
+    }
+    let t2 = TabSnap {
+        id: 2u64
+        url: "https://github.com"
+        title: "GitHub"
+        pinned: false
+        group_id: 0u64
+        audible: false
+        loading: false
+        hibernated: false
+        can_go_back: false
+        can_go_forward: false
+        blocked_count: 0u64
+        blocked_hosts: []
+    }
+    let omni = ui.TextField {}
+    omni.set("you")
+    let ws = WindowViewState {
+        window_id: 1u64
+        theme: core.ThemeId.BloodDark
+        sidebar_open: true
+        sidebar_tab: core.SidebarTab.Tabs
+        tab_groups: [
+            core.TabGroup { id: 1u64, title: "Media", color: "blue", collapsed: false },
+        ]
+        tabs: [move t1, move t2]
+        active_tab_id: 1u64
+        active_url: "https://youtube.com"
+        active_host: "youtube.com"
+        active_blocked: 7u64
+        active_shield_level: shields.ShieldLevel.Aggressive
+        omnibox_field: move omni
+        omnibox_dirty: true
+        suggestions: [
+            core.Suggestion {
+                title: "YouTube"
+                url: "https://youtube.com"
+                kind: core.SuggestionKind.Bookmark
+                score: 400u32
+            },
+            core.Suggestion {
+                title: "YouTube Music"
+                url: "https://music.youtube.com"
+                kind: core.SuggestionKind.History
+                score: 250u32
+            },
+        ]
+        suggestion_idx: 0i64
+        inline_completion: "tube.com"
+    }
+    let sh = ui.Window.headless(.Dark)
+    let scene = ui.Scene.new<UiMsg>(1200.0, 800.0)
+    let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+    let .Some(sp) = scene.surface(WEBVIEW_SLOT) else {
+        assert false
+        return
+    }
+    assert sp.visible
+    assert sp.rect.x >= 259.0 && sp.rect.x <= 261.0
+    assert sp.rect.w >= 938.0 && sp.rect.w <= 942.0
+    // Unified sidebar Tabs hides top horizontal tabbar and mounts vtitlebar + bottom + Nova aba
+    assert scene.rect_of(ui.key("aeven_root").child("vtitlebar")) is .Some(_)
+    assert scene.rect_of(ui.key("aeven_root").child("tabbar")) is .None
+    assert scene.rect_of(ui.key("aeven_root").child("body").child("sidebar_pane").child("btn_sb_new_tab")) is .Some(_)
+    let sh_btn_id = ui.key("aeven_root").child("toolbar").child("btn_shields")
+    assert scene.rect_of(sh_btn_id) is .Some(_)
+    assert scene.rect_of(sh_btn_id.child("sh_cnt")) is .None
+}
+
+test "centered toolbar places shields right outside omnibox and renders Brave-style Menu without Payments" {
+    let sh = ui.Window.headless(.Dark)
+    let scene = ui.Scene.new<UiMsg>(1280.0, 800.0)
+    let ws = sample_view_state("https://example.com", core.ThemeId.BloodDark, false, core.DrawerKind.Menu)
+    let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+
+    let omni_id = ui.key("aeven_root").child("toolbar").child("omni_wrap")
+    let sh_id = ui.key("aeven_root").child("toolbar").child("btn_shields")
+    let menu_id = ui.key("aeven_root").child("toolbar").child("btn_menu")
+    let .Some(omni_r) = scene.rect_of(omni_id) else { assert false; return }
+    let .Some(sh_r) = scene.rect_of(sh_id) else { assert false; return }
+    assert scene.rect_of(menu_id) is .Some(_)
+    // Shields sits immediately to the right of omni_wrap
+    assert sh_r.x >= omni_r.x + omni_r.w
+    assert sh_r.x <= omni_r.x + omni_r.w + 12.0
+    // Menu drawer renders main items
+    let menu_scroll = ui.key("aeven_root").child("body").child("right_drawer").child("menu_scroll")
+    assert scene.rect_of(menu_scroll.child("m_pass")) is .Some(_)
+    assert scene.rect_of(menu_scroll.child("m_print")) is .Some(_)
+
+    // Passwords & autofill submenu renders without Payments
+    ws.menu_sub = 1u8
+    scene.invalidate()
+    let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+    assert scene.rect_of(menu_scroll.child("pw_mgr")) is .Some(_)
+    assert scene.rect_of(menu_scroll.child("pw_alias")) is .Some(_)
+    assert scene.rect_of(menu_scroll.child("pw_contact")) is .Some(_)
+    assert scene.rect_of(menu_scroll.child("pw_payments")) is .None
+}
+
+test "tooltip_for_id and resolve_hovered_tooltip cover toolbar, shields, tabs, audio, and unknown ids" {
+    let ws = sample_view_state("https://www.youtube.com/watch?v=abc", core.ThemeId.BloodDark, false, core.DrawerKind.None)
+    ws.tabs[0].title = "(262) YouTube"
+    ws.tabs[0].audible = true
+    ws.tabs[0].muted = false
+    ws.active_blocked = 14u64
+    ws.active_shield_level = shields.ShieldLevel.Aggressive
+
+    // Toolbar back
+    let .Some((back_t, back_sc)) = tooltip_for_id(ws, "btn_back") else { assert false; return }
+    assert back_t == "Voltar"
+    assert back_sc == "Alt+←"
+
+    // Shields with blocked count
+    let .Some((sh_t, sh_sc)) = tooltip_for_id(ws, "btn_shields") else { assert false; return }
+    assert sh_t.contains("Agressivo")
+    assert sh_t.contains("14")
+    assert sh_sc.is_empty()
+
+    // Tab full title + URL (preserving site title "(262) YouTube")
+    let .Some((tab_t, _)) = tooltip_for_id(ws, "tab_1") else { assert false; return }
+    assert tab_t == "(262) YouTube\nhttps://www.youtube.com/watch?v=abc"
+
+    // Audio mute / unmute toggle
+    let .Some((aud_t1, aud_sc1)) = tooltip_for_id(ws, "tab_audio_1") else { assert false; return }
+    assert aud_t1 == "Mutar esta aba"
+    assert aud_sc1 == "Ctrl+M"
+    ws.tabs[0].muted = true
+    let .Some((aud_t2, _)) = tooltip_for_id(ws, "tab_audio_1") else { assert false; return }
+    assert aud_t2 == "Desmutar esta aba"
+
+    // Unknown id -> None
+    assert tooltip_for_id(ws, "nonexistent_control_xyz") is .None
+
+    // resolve_hovered_tooltip resolves real ui.Id hierarchy
+    let back_id = ui.key("aeven_root").child("toolbar").child("btn_back")
+    let .Some((r_back, _)) = resolve_hovered_tooltip(ws, back_id) else { assert false; return }
+    assert r_back == "Voltar"
+    let aud_id = ui.key("aeven_root").child("tabbar").child("tab_1").child("trail").child("tab_audio_1")
+    let .Some((r_aud, _)) = resolve_hovered_tooltip(ws, aud_id) else { assert false; return }
+    assert r_aud == "Desmutar esta aba"
+    assert resolve_hovered_tooltip(ws, ui.Id.none()) is .None
+}
+
+test "shell_ui renders UiIconStyle switcher across RubyTitanium, BloodGlass, and ObsidianBlade" {
+    let styles = [
+        core.UiIconStyle.RubyTitanium,
+        core.UiIconStyle.BloodGlass,
+        core.UiIconStyle.ObsidianBlade,
+    ]
+    for st in styles {
+        let sh = ui.Window.headless(.Dark)
+        let scene = ui.Scene.new<UiMsg>(1280.0, 800.0)
+        let ws = sample_view_state("https://example.com", core.ThemeId.BloodDark, false, core.DrawerKind.Settings)
+        ws.ui_icon_style = st
+        let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+        let uis_row = ui.key("aeven_root")
+            .child("body")
+            .child("right_drawer")
+            .child("cfg_scroll")
+            .child("cfg_card_appear")
+            .child("uis_row")
+        assert scene.rect_of(uis_row.child("btn_icon_style_ruby")) is .Some(_)
+        assert scene.rect_of(uis_row.child("btn_icon_style_glass")) is .Some(_)
+        assert scene.rect_of(uis_row.child("btn_icon_style_blade")) is .Some(_)
+    }
+}
+
+test "sidebar Abas and Grupo 1 render without numeric counters while preserving site title (262) YouTube" {
+    let t1 = TabSnap {
+        id: 1u64
+        url: "https://www.youtube.com/watch?v=abc"
+        title: "(262) YouTube"
+        pinned: false
+        group_id: 1u64
+        audible: true
+        muted: false
+        loading: false
+        hibernated: false
+        can_go_back: false
+        can_go_forward: false
+        blocked_count: 2u64
+        blocked_hosts: []
+    }
+    let ws = WindowViewState {
+        window_id: 1u64
+        theme: core.ThemeId.BloodDark
+        sidebar_open: true
+        sidebar_tab: core.SidebarTab.Tabs
+        tab_groups: [
+            core.TabGroup { id: 1u64, title: "Grupo 1", color: "blue", collapsed: false },
+        ]
+        tabs: [move t1]
+        active_tab_id: 1u64
+        active_url: "https://www.youtube.com/watch?v=abc"
+        active_host: "www.youtube.com"
+    }
+    let sh = ui.Window.headless(.Dark)
+    let scene = ui.Scene.new<UiMsg>(1280.0, 800.0)
+    let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+
+    let sc = ui.key("aeven_root").child("body").child("sidebar_pane").child("side_scroll")
+    assert scene.rect_of(sc.child("st_hdr").child("st_hlbl")) is .Some(_)
+    assert scene.rect_of(sc.child("grp_1").child("sg_l").child("tit")) is .Some(_)
+    assert scene.rect_of(sc.child("sb_tab_1")) is .Some(_)
+    let .Some((tip, _)) = tooltip_for_id(ws, "sb_tab_1") else { assert false; return }
+    assert tip.starts_with("(262) YouTube\n")
+}
+
+test "truncate_label is UTF-8 safe for accents, emoji, and boundary lengths" {
+    assert truncate_label("Configurações", 8u64) == "Configur..."
+    assert truncate_label("Configurações", 9u64) == "Configura..."
+    assert truncate_label("Configurações", 10u64) == "Configuraç..."
+    assert truncate_label("Ação 🚀 Rápida", 6u64) == "Ação 🚀..."
+    assert truncate_label("curto", 10u64) == "curto"
+    assert truncate_label("abc", 3u64) == "abc"
+    assert truncate_label("abcdef", 1u64) == "a..."
+    assert truncate_label("abcdef", 0u64) == ""
+}
+
+test "tooltip coverage includes omni_sec, omni_inline, zoom, bookmarks bar, sidebar tabs, group dot, and all 4 drawers" {
+    let ws = sample_view_state("https://example.com", core.ThemeId.BloodDark, true, core.DrawerKind.Shields)
+    ws.bookmarks_bar_open = true
+    ws.sidebar_tab = core.SidebarTab.Tabs
+    ws.active_zoom_pct = 125u32
+    ws.bookmarks = [
+        store.BookmarkEntry {
+            id: 1i64
+            url: "https://blood.dev"
+            title: "Blood Lang"
+            folder: "Bookmarks"
+            created_at_ms: 1700000000000i64
+        },
+    ]
+    ws.tab_groups = [
+        core.TabGroup { id: 1u64, title: "Trabalho", color: "blue", collapsed: false },
+    ]
+    ws.downloads = [
+        core.DownloadItem {
+            db_id: 1i64
+            native_id: 1u64
+            url: "https://example.com/a.zip"
+            file_name: "a.zip"
+            file_path: "C:\\Downloads\\a.zip"
+            total_bytes: 1000i64
+            received_bytes: 500i64
+            state: core.DownloadState.InProgress
+            in_private: false
+        },
+    ]
+
+    let root = ui.key("aeven_root")
+    let ow = root.child("toolbar").child("omni_wrap")
+    assert resolve_hovered_tooltip(ws, ow.child("omni_sec")) is .Some(_)
+    assert resolve_hovered_tooltip(ws, ow.child("omni_inline")) is .Some(_)
+    assert resolve_hovered_tooltip(ws, ow.child("zoom_btn")) is .Some(_)
+
+    let bbar = root.child("bookmarks_bar")
+    assert resolve_hovered_tooltip(ws, bbar.child("bm_bar_cls")) is .Some(_)
+    assert resolve_hovered_tooltip(ws, bbar.child("bm_items").child("bmb_0")) is .Some(_)
+
+    let sb = root.child("body").child("sidebar_pane")
+    assert resolve_hovered_tooltip(ws, sb.child("side_tabs").child("sb_bm")) is .Some(_)
+    assert resolve_hovered_tooltip(ws, sb.child("side_tabs").child("sb_hist")) is .Some(_)
+    assert resolve_hovered_tooltip(ws, sb.child("side_tabs").child("sb_tabs")) is .Some(_)
+    assert resolve_hovered_tooltip(ws, sb.child("side_scroll").child("grp_1").child("sg_l").child("dot")) is .Some(_)
+
+    // Shields drawer
+    let dr = root.child("body").child("right_drawer")
+    assert resolve_hovered_tooltip(ws, dr.child("sh_lvls").child("lvl_agg")) is .Some(_)
+    assert resolve_hovered_tooltip(ws, dr.child("sh_lists_box").child("sh_upd_btn")) is .Some(_)
+
+    // Settings drawer
+    ws.drawer = core.DrawerKind.Settings
+    let cs = dr.child("cfg_scroll")
+    assert resolve_hovered_tooltip(ws, cs.child("cfg_card_appear").child("uis_row").child("btn_icon_style_ruby")) is .Some(_)
+    assert resolve_hovered_tooltip(ws, cs.child("cfg_card_icon").child("ic_row0").child("ic_emblem_ruby")) is .Some(_)
+
+    // Downloads drawer
+    ws.drawer = core.DrawerKind.Downloads
+    assert resolve_hovered_tooltip(ws, dr.child("dl_scroll").child("dl_0").child("acts").child("cancel")) is .Some(_)
+
+    // Menu drawer
+    ws.drawer = core.DrawerKind.Menu
+    assert resolve_hovered_tooltip(ws, dr.child("menu_scroll").child("m_hist")) is .Some(_)
+    assert resolve_hovered_tooltip(ws, dr.child("menu_scroll").child("m_cfg")) is .Some(_)
+}
+
+test "horizontal tabs shrink cleanly with 8 tabs and YouTube (262) audio mute button stays inside tab bounds" {
+    let tabs: Vec<TabSnap> = []
+    for i in 1u64..9u64 {
+        let is_yt = i == 2u64
+        tabs.push(TabSnap {
+            id: i
+            url: if is_yt { "https://www.youtube.com/shorts/abc123" } else { "https://example.com/page-${i}" }
+            title: if is_yt { "(262) Vídeo Muito Longo do YouTube Shorts com Título Enorme" } else { "Aba Longa Número ${i}" }
+            pinned: false
+            audible: is_yt
+            muted: false
+            loading: false
+            hibernated: false
+            can_go_back: false
+            can_go_forward: false
+            blocked_count: 0u64
+            blocked_hosts: []
+        })
+    }
+    let ws = WindowViewState {
+        window_id: 1u64
+        theme: core.ThemeId.BloodDark
+        tabs: move tabs
+        active_tab_id: 2u64
+        active_url: "https://www.youtube.com/shorts/abc123"
+        active_host: "www.youtube.com"
+    }
+    let sh = ui.Window.headless(.Dark)
+    let scene = ui.Scene.new<UiMsg>(1200.0, 800.0)
+    let _ = scene.step_outline_with(ws, mut sh, ui.OutlineText {}, draw_window)
+
+    let tb = ui.key("aeven_root").child("tabbar")
+    let .Some(add_r) = scene.rect_of(tb.child("btn_new_tab")) else { assert false; return }
+    assert add_r.x + add_r.w <= 1200.0 - WIN_CAPTION_RESERVE_PT + 2.0
+
+    let .Some(tab2_r) = scene.rect_of(tb.child("tab_2")) else { assert false; return }
+    let .Some(aud_r) = scene.rect_of(tb.child("tab_2").child("trail").child("tab_audio_2")) else { assert false; return }
+    assert aud_r.w >= 18.0
+    assert aud_r.x >= tab2_r.x
+    assert aud_r.x + aud_r.w <= tab2_r.x + tab2_r.w + 1.0
+}
+
+test "BrowserModel.set_vertical_tabs flips vertical_tabs and emits PersistPrefs" {
+    let m = core.BrowserModel.new()
+    assert !m.vertical_tabs
+    let effs1 = m.set_vertical_tabs(true)
+    assert m.vertical_tabs
+    let has_prefs1 = false
+    for i in 0u64..effs1.len() {
+        if effs1[i] is core.BrowserEffect.PersistPrefs { has_prefs1 = true }
+    }
+    assert has_prefs1
+    let effs2 = m.set_vertical_tabs(false)
+    assert !m.vertical_tabs
+    assert !effs2.is_empty()
+}

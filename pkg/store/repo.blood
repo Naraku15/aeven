@@ -1,0 +1,546 @@
+namespace store
+
+pub struct HistoryEntry {
+    pub id: i64
+    pub url: str
+    pub title: str
+    pub visited_at_ms: i64
+    pub visit_count: i64
+}
+
+pub struct BookmarkEntry {
+    pub id: i64
+    pub url: str
+    pub title: str
+    pub folder: str
+    pub created_at_ms: i64
+}
+
+pub struct SiteShieldRow {
+    pub host: str
+    pub level: str
+}
+
+pub struct DomainRuleRow {
+    pub host: str
+    pub action: str
+}
+
+pub struct BrowserPrefs {
+    pub theme: str = "blood_dark"
+    pub app_icon: str = "emblem_ruby"
+    pub ui_icon_style: str = "ruby_titanium"
+    pub search_engine: str = "google"
+    pub hibernation_minutes: u64 = 10u64
+    pub sidebar_open: bool = false
+    pub sidebar_tab: str = "bookmarks"
+    pub bookmarks_bar_open: bool = false
+    pub vertical_tabs: bool = false
+    pub total_blocked: u64 = 0u64
+    pub shields_lists_updated_ms: i64 = 0i64
+}
+
+pub struct DownloadRow {
+    pub id: i64
+    pub url: str
+    pub file_name: str
+    pub file_path: str
+    pub total_bytes: i64
+    pub received_bytes: i64
+    pub state: str
+    pub started_at_ms: i64
+}
+
+pub struct SessionTabRow {
+    pub window_ix: u64
+    pub tab_ix: u64
+    pub url: str
+    pub title: str
+    pub pinned: bool
+    pub active: bool
+    pub muted: bool = false
+    pub zoom_pct: u32 = 100u32
+    pub group_id: u64 = 0u64
+    pub group_title: str = ""
+    pub group_color: str = ""
+    pub group_collapsed: bool = false
+}
+
+pub linear struct Store {
+    priv db: bsqlite.Database
+}
+
+priv fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match rows.cell(row, col) {
+        .Some(v) => v.as_i64() ?? 0i64,
+        .None => 0i64,
+    }
+}
+
+priv fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn cell_bool(rows: bsqlite.RowSet, row: u64, col: u64) -> bool {
+    match rows.cell(row, col) {
+        .Some(v) => v.as_bool() ?? (v.as_i64() ?? 0i64) != 0i64,
+        .None => false,
+    }
+}
+
+priv fn read_history_rows(rows: bsqlite.RowSet) -> Vec<HistoryEntry> {
+    let out: Vec<HistoryEntry> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        out.push(HistoryEntry {
+            id: cell_i64(rows, i, 0u64),
+            url: cell_str(rows, i, 1u64),
+            title: cell_str(rows, i, 2u64),
+            visited_at_ms: cell_i64(rows, i, 3u64),
+            visit_count: cell_i64(rows, i, 4u64),
+        })
+    }
+    out
+}
+
+pub fn Store.open(db_path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    if std.path.parent_view_in(std.path.host_flavor(), db_path) is .Some(parent) {
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent.clone())?
+        }
+    }
+    let db = bsqlite.Database.open_rw(db_path)?
+    errdefer db.close()
+    migrate(mut db)?
+    Store { db: move db }
+}
+
+pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+    let Store { db } = move s
+    db.close()
+}
+
+pub fn Store.record_visit(mut s: Store, url: str, title: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction { mut tx =>
+        let existing = tx.query_params(
+            "SELECT id, visit_count FROM history WHERE url = ?",
+            [bsqlite.OwnedVal.text(url)]
+        )?
+        if existing.is_empty() {
+            let _ = tx.exec_params(
+                "INSERT INTO history (url, title, visited_at_ms, visit_count) VALUES (?, ?, ?, 1)",
+                [
+                    bsqlite.OwnedVal.text(url),
+                    bsqlite.OwnedVal.text(title),
+                    bsqlite.OwnedVal.Int(now_ms),
+                ]
+            )?
+        } else {
+            let _ = tx.exec_params(
+                "UPDATE history SET title = ?, visited_at_ms = ?, visit_count = visit_count + 1 WHERE url = ?",
+                [
+                    bsqlite.OwnedVal.text(title),
+                    bsqlite.OwnedVal.Int(now_ms),
+                    bsqlite.OwnedVal.text(url),
+                ]
+            )?
+        }
+    }?
+}
+
+pub fn Store.search_history(mut s: Store, query: str, limit: u64) -> Vec<HistoryEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let pattern = "%$query%"
+    let rows = s.db.query_params(
+        "SELECT id, url, title, visited_at_ms, visit_count FROM history WHERE LOWER(url) LIKE LOWER(?) OR LOWER(title) LIKE LOWER(?) ORDER BY visit_count DESC, visited_at_ms DESC LIMIT ?",
+        [
+            bsqlite.OwnedVal.text(pattern),
+            bsqlite.OwnedVal.text(pattern),
+            bsqlite.OwnedVal.Int(limit.to_i64()),
+        ]
+    )?
+    read_history_rows(rows)
+}
+
+pub fn Store.recent_history(mut s: Store, limit: u64) -> Vec<HistoryEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params(
+        "SELECT id, url, title, visited_at_ms, visit_count FROM history ORDER BY visited_at_ms DESC LIMIT ?",
+        [bsqlite.OwnedVal.Int(limit.to_i64())]
+    )?
+    read_history_rows(rows)
+}
+
+pub fn Store.clear_history(mut s: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("DELETE FROM history", [])?
+}
+
+pub fn Store.add_bookmark(mut s: Store, url: str, title: str, folder: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction { mut tx =>
+        let existing = tx.query_params(
+            "SELECT id FROM bookmarks WHERE url = ?",
+            [bsqlite.OwnedVal.text(url)]
+        )?
+        if existing.is_empty() {
+            let _ = tx.exec_params(
+                "INSERT INTO bookmarks (url, title, folder, created_at_ms) VALUES (?, ?, ?, ?)",
+                [
+                    bsqlite.OwnedVal.text(url),
+                    bsqlite.OwnedVal.text(title),
+                    bsqlite.OwnedVal.text(folder),
+                    bsqlite.OwnedVal.Int(now_ms),
+                ]
+            )?
+        } else {
+            let _ = tx.exec_params(
+                "UPDATE bookmarks SET title = ?, folder = ?, created_at_ms = ? WHERE url = ?",
+                [
+                    bsqlite.OwnedVal.text(title),
+                    bsqlite.OwnedVal.text(folder),
+                    bsqlite.OwnedVal.Int(now_ms),
+                    bsqlite.OwnedVal.text(url),
+                ]
+            )?
+        }
+    }?
+}
+
+pub fn Store.remove_bookmark(mut s: Store, url: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params(
+        "DELETE FROM bookmarks WHERE url = ?",
+        [bsqlite.OwnedVal.text(url)]
+    )?
+}
+
+pub fn Store.is_bookmarked(mut s: Store, url: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params(
+        "SELECT 1 FROM bookmarks WHERE url = ? LIMIT 1",
+        [bsqlite.OwnedVal.text(url)]
+    )?
+    !rows.is_empty()
+}
+
+pub fn Store.list_bookmarks(mut s: Store) -> Vec<BookmarkEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params(
+        "SELECT id, url, title, folder, created_at_ms FROM bookmarks ORDER BY created_at_ms DESC, id DESC",
+        []
+    )?
+    let out: Vec<BookmarkEntry> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        out.push(BookmarkEntry {
+            id: cell_i64(rows, i, 0u64),
+            url: cell_str(rows, i, 1u64),
+            title: cell_str(rows, i, 2u64),
+            folder: cell_str(rows, i, 3u64),
+            created_at_ms: cell_i64(rows, i, 4u64),
+        })
+    }
+    out
+}
+
+pub fn Store.get_site_shield(mut s: Store, host: str) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params(
+        "SELECT level FROM site_shields WHERE host = ?",
+        [bsqlite.OwnedVal.text(host)]
+    )?
+    if rows.is_empty() {
+        .None
+    } else {
+        .Some(cell_str(rows, 0u64, 0u64))
+    }
+}
+
+pub fn Store.set_site_shield(mut s: Store, host: str, level: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction { mut tx =>
+        let existing = tx.query_params(
+            "SELECT host FROM site_shields WHERE host = ?",
+            [bsqlite.OwnedVal.text(host)]
+        )?
+        if existing.is_empty() {
+            let _ = tx.exec_params(
+                "INSERT INTO site_shields (host, level) VALUES (?, ?)",
+                [
+                    bsqlite.OwnedVal.text(host),
+                    bsqlite.OwnedVal.text(level),
+                ]
+            )?
+        } else {
+            let _ = tx.exec_params(
+                "UPDATE site_shields SET level = ? WHERE host = ?",
+                [
+                    bsqlite.OwnedVal.text(level),
+                    bsqlite.OwnedVal.text(host),
+                ]
+            )?
+        }
+    }?
+}
+
+pub fn Store.list_site_shields(mut s: Store) -> Vec<SiteShieldRow> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params(
+        "SELECT host, level FROM site_shields ORDER BY host ASC",
+        []
+    )?
+    let out: Vec<SiteShieldRow> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        out.push(SiteShieldRow {
+            host: cell_str(rows, i, 0u64),
+            level: cell_str(rows, i, 1u64),
+        })
+    }
+    out
+}
+
+pub fn Store.set_domain_rule(mut s: Store, host: str, action: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params(
+        "INSERT OR REPLACE INTO shield_domain_rules (host, action) VALUES (?, ?)",
+        [
+            bsqlite.OwnedVal.text(host),
+            bsqlite.OwnedVal.text(action),
+        ]
+    )?
+}
+
+pub fn Store.delete_domain_rule(mut s: Store, host: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params(
+        "DELETE FROM shield_domain_rules WHERE host = ?",
+        [bsqlite.OwnedVal.text(host)]
+    )?
+}
+
+pub fn Store.list_domain_rules(mut s: Store) -> Vec<DomainRuleRow> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params(
+        "SELECT host, action FROM shield_domain_rules ORDER BY host ASC",
+        []
+    )?
+    let out: Vec<DomainRuleRow> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        out.push(DomainRuleRow {
+            host: cell_str(rows, i, 0u64),
+            action: cell_str(rows, i, 1u64),
+        })
+    }
+    out
+}
+
+priv fn upsert_pref(mut tx: bsqlite.Database, key: str, value: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let existing = tx.query_params(
+        "SELECT key FROM prefs WHERE key = ?",
+        [bsqlite.OwnedVal.text(key)]
+    )?
+    if existing.is_empty() {
+        let _ = tx.exec_params(
+            "INSERT INTO prefs (key, value) VALUES (?, ?)",
+            [
+                bsqlite.OwnedVal.text(key),
+                bsqlite.OwnedVal.text(value),
+            ]
+        )?
+    } else {
+        let _ = tx.exec_params(
+            "UPDATE prefs SET value = ? WHERE key = ?",
+            [
+                bsqlite.OwnedVal.text(value),
+                bsqlite.OwnedVal.text(key),
+            ]
+        )?
+    }
+}
+
+pub fn Store.load_prefs(mut s: Store) -> BrowserPrefs needs { std.sys.Fs } fails { bsqlite.Error } {
+    let prefs = BrowserPrefs {}
+    let rows = s.db.query_params("SELECT key, value FROM prefs", [])?
+    for i in 0..rows.len() {
+        let k = cell_str(rows, i, 0u64)
+        let v = cell_str(rows, i, 1u64)
+        match k {
+            "theme" => { prefs.theme = v }
+            "app_icon" => { prefs.app_icon = v }
+            "ui_icon_style" => { prefs.ui_icon_style = v }
+            "search_engine" => { prefs.search_engine = v }
+            "hibernation_minutes" => {
+                let parsed = std.num.parse_u64(v) catch {
+                    std.Malformed { .. } => prefs.hibernation_minutes
+                    std.Overflow { .. } => prefs.hibernation_minutes
+                }
+                prefs.hibernation_minutes = parsed
+            }
+            "sidebar_open" => {
+                prefs.sidebar_open = v == "true" || v == "1"
+            }
+            "sidebar_tab" => { prefs.sidebar_tab = v }
+            "bookmarks_bar_open" => {
+                prefs.bookmarks_bar_open = v == "true" || v == "1"
+            }
+            "vertical_tabs" => {
+                prefs.vertical_tabs = v == "true" || v == "1"
+            }
+            "total_blocked" => {
+                let parsed = std.num.parse_u64(v) catch {
+                    std.Malformed { .. } => prefs.total_blocked
+                    std.Overflow { .. } => prefs.total_blocked
+                }
+                prefs.total_blocked = parsed
+            }
+            "shields_lists_updated_ms" => {
+                let parsed = std.num.parse_i64(v) catch {
+                    std.Malformed { .. } => 0i64
+                    std.Overflow { .. } => 0i64
+                }
+                prefs.shields_lists_updated_ms = parsed
+            }
+            _ => {}
+        }
+    }
+    prefs
+}
+
+pub fn Store.save_prefs(mut s: Store, p: BrowserPrefs) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let hib_str = ""
+    std.text.push_u64(mut hib_str, p.hibernation_minutes)
+    let total_blocked_str = ""
+    std.text.push_u64(mut total_blocked_str, p.total_blocked)
+    let shields_updated_str = ""
+    std.text.push_i64(mut shields_updated_str, p.shields_lists_updated_ms)
+    let sidebar_str = if p.sidebar_open { "true" } else { "false" }
+    let bookmarks_bar_str = if p.bookmarks_bar_open { "true" } else { "false" }
+    let vertical_tabs_str = if p.vertical_tabs { "1" } else { "0" }
+    s.db.transaction { mut tx =>
+        upsert_pref(mut tx, "theme", p.theme)?
+        upsert_pref(mut tx, "app_icon", p.app_icon)?
+        upsert_pref(mut tx, "ui_icon_style", p.ui_icon_style)?
+        upsert_pref(mut tx, "search_engine", p.search_engine)?
+        upsert_pref(mut tx, "hibernation_minutes", hib_str)?
+        upsert_pref(mut tx, "sidebar_open", sidebar_str)?
+        upsert_pref(mut tx, "sidebar_tab", p.sidebar_tab)?
+        upsert_pref(mut tx, "bookmarks_bar_open", bookmarks_bar_str)?
+        upsert_pref(mut tx, "vertical_tabs", vertical_tabs_str)?
+        upsert_pref(mut tx, "total_blocked", total_blocked_str)?
+        upsert_pref(mut tx, "shields_lists_updated_ms", shields_updated_str)?
+    }?
+}
+
+pub fn Store.save_session(mut s: Store, tabs: [SessionTabRow]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction { mut tx =>
+        let _ = tx.exec_params("DELETE FROM session_tabs", [])?
+        for tab in tabs {
+            let _ = tx.exec_params(
+                "INSERT INTO session_tabs (window_ix, tab_ix, url, title, pinned, active, muted, zoom_pct, group_id, group_title, group_color, group_collapsed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    bsqlite.OwnedVal.Int(tab.window_ix.to_i64()),
+                    bsqlite.OwnedVal.Int(tab.tab_ix.to_i64()),
+                    bsqlite.OwnedVal.text(tab.url),
+                    bsqlite.OwnedVal.text(tab.title),
+                    bsqlite.OwnedVal.bool(tab.pinned),
+                    bsqlite.OwnedVal.bool(tab.active),
+                    bsqlite.OwnedVal.bool(tab.muted),
+                    bsqlite.OwnedVal.Int(tab.zoom_pct.to_i64()),
+                    bsqlite.OwnedVal.Int(tab.group_id.to_i64()),
+                    bsqlite.OwnedVal.text(tab.group_title),
+                    bsqlite.OwnedVal.text(tab.group_color),
+                    bsqlite.OwnedVal.bool(tab.group_collapsed),
+                ]
+            )?
+        }
+    }?
+}
+
+pub fn Store.load_session(mut s: Store) -> Vec<SessionTabRow> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params(
+        "SELECT window_ix, tab_ix, url, title, pinned, active, muted, zoom_pct, group_id, group_title, group_color, group_collapsed FROM session_tabs ORDER BY window_ix ASC, tab_ix ASC",
+        []
+    )?
+    let out: Vec<SessionTabRow> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        let raw_zoom = cell_i64(rows, i, 7u64)
+        let zoom_pct = if raw_zoom <= 0i64 { 100u32 } else { raw_zoom.to_u32() }
+        let raw_gid = cell_i64(rows, i, 8u64)
+        let group_id = if raw_gid < 0i64 { 0u64 } else { raw_gid.to_u64() }
+        out.push(SessionTabRow {
+            window_ix: cell_i64(rows, i, 0u64).to_u64(),
+            tab_ix: cell_i64(rows, i, 1u64).to_u64(),
+            url: cell_str(rows, i, 2u64),
+            title: cell_str(rows, i, 3u64),
+            pinned: cell_bool(rows, i, 4u64),
+            active: cell_bool(rows, i, 5u64),
+            muted: cell_bool(rows, i, 6u64),
+            zoom_pct: zoom_pct,
+            group_id: group_id,
+            group_title: cell_str(rows, i, 9u64),
+            group_color: cell_str(rows, i, 10u64),
+            group_collapsed: cell_bool(rows, i, 11u64),
+        })
+    }
+    out
+}
+
+pub fn Store.insert_download(
+    mut s: Store,
+    url: str,
+    file_name: str,
+    file_path: str,
+    total_bytes: i64,
+    state: str,
+    started_at_ms: i64,
+) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params(
+        "INSERT INTO downloads (url, file_name, file_path, total_bytes, received_bytes, state, started_at_ms) VALUES (?, ?, ?, ?, 0, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(url),
+            bsqlite.OwnedVal.text(file_name),
+            bsqlite.OwnedVal.text(file_path),
+            bsqlite.OwnedVal.Int(total_bytes),
+            bsqlite.OwnedVal.text(state),
+            bsqlite.OwnedVal.Int(started_at_ms),
+        ]
+    )?
+    let rows = s.db.query_params("SELECT last_insert_rowid()", [])?
+    if rows.is_empty() {
+        0i64
+    } else {
+        cell_i64(rows, 0u64, 0u64)
+    }
+}
+
+pub fn Store.update_download_progress(
+    mut s: Store,
+    id: i64,
+    received_bytes: i64,
+    total_bytes: i64,
+    state: str,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params(
+        "UPDATE downloads SET received_bytes = ?, total_bytes = ?, state = ? WHERE id = ?",
+        [
+            bsqlite.OwnedVal.Int(received_bytes),
+            bsqlite.OwnedVal.Int(total_bytes),
+            bsqlite.OwnedVal.text(state),
+            bsqlite.OwnedVal.Int(id),
+        ]
+    )?
+}
+
+pub fn Store.list_downloads(mut s: Store, limit: u64) -> Vec<DownloadRow> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params(
+        "SELECT id, url, file_name, file_path, total_bytes, received_bytes, state, started_at_ms FROM downloads ORDER BY started_at_ms DESC, id DESC LIMIT ?",
+        [bsqlite.OwnedVal.Int(limit.to_i64())]
+    )?
+    let out: Vec<DownloadRow> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        out.push(DownloadRow {
+            id: cell_i64(rows, i, 0u64),
+            url: cell_str(rows, i, 1u64),
+            file_name: cell_str(rows, i, 2u64),
+            file_path: cell_str(rows, i, 3u64),
+            total_bytes: cell_i64(rows, i, 4u64),
+            received_bytes: cell_i64(rows, i, 5u64),
+            state: cell_str(rows, i, 6u64),
+            started_at_ms: cell_i64(rows, i, 7u64),
+        })
+    }
+    out
+}
+
+pub fn Store.clear_downloads(mut s: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("DELETE FROM downloads", [])?
+}

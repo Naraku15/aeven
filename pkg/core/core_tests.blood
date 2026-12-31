@@ -1,0 +1,831 @@
+namespace core
+
+test "themes default and properties" {
+    assert ThemeId.from_str("unknown") == ThemeId.BloodDark
+    assert ThemeId.from_str("blood_dark") == ThemeId.BloodDark
+    assert ThemeId.from_str("chrome_dark") == ThemeId.ChromeDark
+    assert ThemeId.from_str("oled_black") == ThemeId.OledBlack
+    assert ThemeId.from_str("light") == ThemeId.Light
+
+    assert ThemeId.BloodDark.to_str() == "blood_dark"
+    assert ThemeId.ChromeDark.to_str() == "chrome_dark"
+    assert ThemeId.OledBlack.to_str() == "oled_black"
+    assert ThemeId.Light.to_str() == "light"
+
+    assert !ThemeId.BloodDark.is_light()
+    assert !ThemeId.ChromeDark.is_light()
+    assert !ThemeId.OledBlack.is_light()
+    assert ThemeId.Light.is_light()
+
+    let blood = palette_for(ThemeId.BloodDark)
+    assert blood.window_bg == Rgba { r: 20u8, g: 21u8, b: 24u8, a: 255u8 }
+    assert blood.accent == Rgba { r: 217u8, g: 74u8, b: 43u8, a: 255u8 }
+    assert blood.text_on_accent == Rgba { r: 255u8, g: 255u8, b: 255u8, a: 255u8 }
+    assert blood.text_primary == Rgba { r: 242u8, g: 244u8, b: 248u8, a: 255u8 }
+    assert blood.surface_bg != blood.panel_bg
+    assert blood.surface_bg != blood.tab_hover_bg
+    assert blood.panel_bg != blood.tab_hover_bg
+
+    let chrome = palette_for(ThemeId.ChromeDark)
+    assert chrome.window_bg == Rgba { r: 32u8, g: 33u8, b: 36u8, a: 255u8 }
+    assert chrome.accent == Rgba { r: 138u8, g: 180u8, b: 248u8, a: 255u8 }
+    assert chrome.text_on_accent == Rgba { r: 20u8, g: 24u8, b: 32u8, a: 255u8 }
+    assert chrome.surface_bg != chrome.panel_bg
+    assert chrome.surface_bg != chrome.tab_hover_bg
+    assert chrome.panel_bg != chrome.tab_hover_bg
+
+    let oled = palette_for(ThemeId.OledBlack)
+    assert oled.window_bg == Rgba { r: 0u8, g: 0u8, b: 0u8, a: 255u8 }
+    assert oled.accent == Rgba { r: 224u8, g: 90u8, b: 58u8, a: 255u8 }
+    assert oled.text_on_accent == Rgba { r: 255u8, g: 255u8, b: 255u8, a: 255u8 }
+    assert oled.surface_bg != oled.panel_bg
+    assert oled.surface_bg != oled.tab_hover_bg
+    assert oled.panel_bg != oled.tab_hover_bg
+
+    let light = palette_for(ThemeId.Light)
+    assert light.window_bg == Rgba { r: 241u8, g: 243u8, b: 244u8, a: 255u8 }
+    assert light.accent == Rgba { r: 199u8, g: 62u8, b: 34u8, a: 255u8 }
+    assert light.text_on_accent == Rgba { r: 255u8, g: 255u8, b: 255u8, a: 255u8 }
+    assert light.text_primary == Rgba { r: 32u8, g: 33u8, b: 36u8, a: 255u8 }
+    assert light.surface_bg != light.panel_bg
+    assert light.surface_bg != light.tab_hover_bg
+    assert light.panel_bg != light.tab_hover_bg
+}
+
+test "percent encode and search urls" {
+    assert percent_encode("hello world") == "hello%20world"
+    assert percent_encode("a+b&c=1") == "a%2Bb%26c%3D1"
+    assert percent_encode("AZaz09-_.~") == "AZaz09-_.~"
+
+    assert search_url(SearchEngine.Google, "blood lang") == "https://www.google.com/search?q=blood%20lang"
+    assert search_url(SearchEngine.Brave, "rust") == "https://search.brave.com/search?q=rust"
+    assert search_url(SearchEngine.DuckDuckGo, "zig") == "https://duckduckgo.com/?q=zig"
+    assert search_url(SearchEngine.Bing, "test") == "https://www.bing.com/search?q=test"
+}
+
+test "resolve omnibox urls schemes bangs and searches" {
+    assert resolve_omnibox("   ", SearchEngine.Google) == OmniboxResolution.Internal { url: NEWTAB_URL }
+    assert resolve_omnibox("aeven://newtab", SearchEngine.Google) == OmniboxResolution.Internal { url: "aeven://newtab" }
+    assert resolve_omnibox("https://example.com/a", SearchEngine.Google) == OmniboxResolution.Navigate { url: "https://example.com/a" }
+    assert resolve_omnibox("http://example.com", SearchEngine.Google) == OmniboxResolution.Navigate { url: "http://example.com" }
+    assert resolve_omnibox("file:///C:/test.html", SearchEngine.Google) == OmniboxResolution.Navigate { url: "file:///C:/test.html" }
+
+    assert resolve_omnibox("localhost", SearchEngine.Google) == OmniboxResolution.Navigate { url: "http://localhost" }
+    assert resolve_omnibox("localhost:3000/app", SearchEngine.Google) == OmniboxResolution.Navigate { url: "http://localhost:3000/app" }
+    assert resolve_omnibox("127.0.0.1:8080", SearchEngine.Google) == OmniboxResolution.Navigate { url: "http://127.0.0.1:8080" }
+    assert resolve_omnibox("github.com/anomalyco/blood", SearchEngine.Google) == OmniboxResolution.Navigate { url: "https://github.com/anomalyco/blood" }
+
+    assert resolve_omnibox("blood language", SearchEngine.Brave) == OmniboxResolution.Search {
+        engine: SearchEngine.Brave,
+        query: "blood language",
+        url: "https://search.brave.com/search?q=blood%20language",
+    }
+
+    assert resolve_omnibox("!g blood", SearchEngine.DuckDuckGo) == OmniboxResolution.Search {
+        engine: SearchEngine.Google,
+        query: "blood",
+        url: "https://www.google.com/search?q=blood",
+    }
+    assert resolve_omnibox("!yt lo fi", SearchEngine.Google) == OmniboxResolution.Navigate {
+        url: "https://www.youtube.com/results?search_query=lo%20fi",
+    }
+    assert resolve_omnibox("!gh aeven browser", SearchEngine.Google) == OmniboxResolution.Navigate {
+        url: "https://github.com/search?q=aeven%20browser",
+    }
+    assert resolve_omnibox("!b privacy", SearchEngine.Google) == OmniboxResolution.Search {
+        engine: SearchEngine.Brave,
+        query: "privacy",
+        url: "https://search.brave.com/search?q=privacy",
+    }
+    assert resolve_omnibox("!ddg weather", SearchEngine.Google) == OmniboxResolution.Search {
+        engine: SearchEngine.DuckDuckGo,
+        query: "weather",
+        url: "https://duckduckgo.com/?q=weather",
+    }
+}
+
+test "rank suggestions prioritizes prefix bookmarks and visit count" {
+    let items: Vec<SuggestionInput> = [
+        SuggestionInput {
+            title: "Other Git Tool",
+            url: "https://example.com/git-guide",
+            visit_count: 2i64,
+            is_bookmark: false,
+        },
+        SuggestionInput {
+            title: "GitHub",
+            url: "https://github.com",
+            visit_count: 10i64,
+            is_bookmark: true,
+        },
+        SuggestionInput {
+            title: "GitLab",
+            url: "https://gitlab.com",
+            visit_count: 5i64,
+            is_bookmark: false,
+        },
+        SuggestionInput {
+            title: "Unrelated",
+            url: "https://news.ycombinator.com",
+            visit_count: 99i64,
+            is_bookmark: true,
+        },
+    ]
+
+    let ranked = rank_suggestions("git", items.view_of(), 2u64)
+    assert ranked.len() == 2u64
+    assert ranked[0u64].url == "https://github.com"
+    assert ranked[0u64].kind == SuggestionKind.Bookmark
+    assert ranked[1u64].url == "https://gitlab.com"
+    assert ranked[1u64].kind == SuggestionKind.History
+}
+
+test "smart tab hibernation rules and wake on activate" {
+    let m = BrowserModel.new()
+    let (win_id, _) = m.open_window(WindowKind.Normal, "https://active.example", 0u64)
+    let (t_idle, _) = m.new_tab(win_id, "https://idle.example", false, 0u64)
+    let (t_pinned, _) = m.new_tab(win_id, "https://pinned.example", false, 0u64)
+    let (t_audio, _) = m.new_tab(win_id, "https://audio.example", false, 0u64)
+    let (t_newtab, _) = m.new_tab(win_id, NEWTAB_URL, false, 0u64)
+
+    let _ = m.toggle_pin_tab(win_id, t_pinned)
+    m.on_audio_changed(t_audio, true)
+
+    // Before 10 min (600_000 ms), nothing hibernates
+    let early = m.tick_hibernation(599_999u64)
+    assert early.is_empty()
+
+    // At 10 min, only t_idle hibernates (active, pinned, audible, internal are protected)
+    let due = m.tick_hibernation(600_000u64)
+    assert due.len() == 1u64
+    assert due[0u64] == BrowserEffect.DestroyWebView { tab_id: t_idle }
+
+    // Manual sleep on inactive non-internal tab works
+    let manual = m.sleep_tab_manual(win_id, t_pinned)
+    assert manual.len() == 1u64
+    assert manual[0u64] == BrowserEffect.DestroyWebView { tab_id: t_pinned }
+
+    // Manual sleep on internal tab does nothing
+    let internal_sleep = m.sleep_tab_manual(win_id, t_newtab)
+    assert internal_sleep.is_empty()
+
+    // Activating hibernated tab wakes it up by recreating WebView
+    let wake = m.activate_tab(win_id, t_idle, 605_000u64)
+    assert wake.contains(BrowserEffect.CreateWebView {
+        window_id: win_id,
+        tab_id: t_idle,
+        in_private: false,
+        url: "https://idle.example",
+    })
+}
+
+test "private window isolation never persists visits or session" {
+    let m = BrowserModel.new()
+    let (priv_win, open_eff) = m.open_window(WindowKind.Private, "https://secret.example", 100u64)
+    assert !open_eff.contains(BrowserEffect.PersistSession)
+
+    let priv_tab = m.windows[0u64].active_tab_id
+    m.on_title_changed(priv_tab, "Secret Page")
+    let nav_eff = m.on_nav_completed(priv_tab, "https://secret.example/page", true, 200i64)
+    assert nav_eff.is_empty()
+
+    // Contrast with Normal window: emits PersistVisit
+    let (norm_win, norm_open) = m.open_window(WindowKind.Normal, "https://public.example", 300u64)
+    assert norm_open.contains(BrowserEffect.PersistSession)
+    let norm_tab = m.windows[1u64].active_tab_id
+    m.on_title_changed(norm_tab, "Public Page")
+    let norm_nav = m.on_nav_completed(norm_tab, "https://public.example", true, 400i64)
+    assert norm_nav.contains(BrowserEffect.PersistVisit {
+        url: "https://public.example",
+        title: "Public Page",
+        now_ms: 400i64,
+    })
+
+    // Normal window internal URL does not emit PersistVisit
+    let _ = m.submit_omnibox(norm_win, NEWTAB_URL, 500u64)
+    let internal_nav = m.on_nav_completed(norm_tab, NEWTAB_URL, true, 600i64)
+    let has_visit = false
+    for i in 0u64..internal_nav.len() {
+        if internal_nav[i] is BrowserEffect.PersistVisit { .. } {
+            has_visit = true
+        }
+    }
+    assert !has_visit
+
+    // Close private window does not emit PersistSession
+    let close_priv = m.close_window(priv_win)
+    assert !close_priv.contains(BrowserEffect.PersistSession)
+}
+
+test "cycle tab shields and model preferences" {
+    let m = BrowserModel.new()
+    assert m.theme == ThemeId.BloodDark
+    assert m.shield_level_for_host("example.com") == shields.ShieldLevel.Standard
+
+    let (win_id, _) = m.open_window(WindowKind.Normal, "https://example.com/a", 10u64)
+    let t1 = m.windows[0u64].active_tab_id
+    let (t2, _) = m.new_tab(win_id, "https://other.com", false, 20u64)
+
+    let _ = m.cycle_tab(win_id, 1i32, 30u64)
+    assert m.windows[0u64].active_tab_id == t2
+    let _ = m.cycle_tab(win_id, -1i32, 40u64)
+    assert m.windows[0u64].active_tab_id == t1
+
+    let shield_eff = m.set_site_shield("example.com", shields.ShieldLevel.Aggressive)
+    assert m.shield_level_for_host("example.com") == shields.ShieldLevel.Aggressive
+    assert shield_eff.contains(BrowserEffect.PersistSiteShield {
+        host: "example.com",
+        level: shields.ShieldLevel.Aggressive,
+    })
+    assert shield_eff.contains(BrowserEffect.SyncTabShields {
+        tab_id: t1,
+        host: "example.com",
+        level: shields.ShieldLevel.Aggressive,
+    })
+
+    m.on_resource_blocked(t1, "ads.example.com")
+    m.on_resource_blocked(t1, "ads.example.com")
+    assert m.total_blocked == 2u64
+    assert m.windows[0u64].tabs[0u64].blocked_count == 2u64
+    assert m.windows[0u64].tabs[0u64].blocked_hosts.len() == 1u64
+
+    let theme_eff = m.set_theme(ThemeId.OledBlack)
+    assert m.theme == ThemeId.OledBlack
+    assert theme_eff.contains(BrowserEffect.SyncWindowTheme { theme: ThemeId.OledBlack })
+    assert theme_eff.contains(BrowserEffect.PersistPrefs)
+
+    assert m.app_icon == AppIconId.EmblemRuby
+    assert AppIconId.from_str("unknown") == AppIconId.EmblemRuby
+    assert AppIconId.from_str("eclipse") == AppIconId.Eclipse
+    assert AppIconId.from_str("garnet") == AppIconId.Garnet
+    assert AppIconId.from_str("capillary") == AppIconId.Capillary
+    assert AppIconId.from_str("eclipse_clean") == AppIconId.EclipseClean
+    assert AppIconId.from_str("garnet_clean") == AppIconId.GarnetClean
+    assert AppIconId.from_str("capillary_clean") == AppIconId.CapillaryClean
+    assert AppIconId.from_str("shield_glass") == AppIconId.ShieldGlass
+    assert AppIconId.from_str("shield_blood") == AppIconId.ShieldBlood
+    assert AppIconId.from_str("shield_crimson") == AppIconId.ShieldCrimson
+    assert AppIconId.from_str("emblem_ruby") == AppIconId.EmblemRuby
+    assert AppIconId.Eclipse.to_str() == "eclipse"
+    assert AppIconId.Garnet.to_str() == "garnet"
+    assert AppIconId.Capillary.to_str() == "capillary"
+    assert AppIconId.EclipseClean.to_str() == "eclipse_clean"
+    assert AppIconId.GarnetClean.to_str() == "garnet_clean"
+    assert AppIconId.CapillaryClean.to_str() == "capillary_clean"
+    assert AppIconId.ShieldGlass.to_str() == "shield_glass"
+    assert AppIconId.ShieldBlood.to_str() == "shield_blood"
+    assert AppIconId.ShieldCrimson.to_str() == "shield_crimson"
+    assert AppIconId.EmblemRuby.to_str() == "emblem_ruby"
+    assert AppIconId.Eclipse.display_name() == "Eclipse"
+    assert AppIconId.Garnet.display_name() == "Garnet"
+    assert AppIconId.Capillary.display_name() == "Capillary"
+    assert AppIconId.EclipseClean.display_name() == "Eclipse Clean"
+    assert AppIconId.GarnetClean.display_name() == "Garnet Clean"
+    assert AppIconId.CapillaryClean.display_name() == "Capillary Clean"
+    assert AppIconId.ShieldGlass.display_name() == "V4 Vidro"
+    assert AppIconId.ShieldBlood.display_name() == "V4 Padrão"
+    assert AppIconId.ShieldCrimson.display_name() == "V4 Sangue"
+    assert AppIconId.EmblemRuby.display_name() == "Emblema Rubi"
+    assert AppIconId.Eclipse.to_u32() == 0u32
+    assert AppIconId.Garnet.to_u32() == 1u32
+    assert AppIconId.Capillary.to_u32() == 2u32
+    assert AppIconId.EclipseClean.to_u32() == 3u32
+    assert AppIconId.GarnetClean.to_u32() == 4u32
+    assert AppIconId.CapillaryClean.to_u32() == 5u32
+    assert AppIconId.ShieldGlass.to_u32() == 6u32
+    assert AppIconId.ShieldBlood.to_u32() == 7u32
+    assert AppIconId.ShieldCrimson.to_u32() == 8u32
+    assert AppIconId.EmblemRuby.to_u32() == 9u32
+    let icon_eff = m.set_app_icon(AppIconId.ShieldBlood)
+    assert m.app_icon == AppIconId.ShieldBlood
+    assert icon_eff.contains(BrowserEffect.SyncWindowIcon { icon: AppIconId.ShieldBlood })
+    assert icon_eff.contains(BrowserEffect.PersistPrefs)
+
+    assert m.ui_icon_style == UiIconStyle.RubyTitanium
+    assert UiIconStyle.from_str("unknown") == UiIconStyle.RubyTitanium
+    assert UiIconStyle.from_str("blood_glass") == UiIconStyle.BloodGlass
+    assert UiIconStyle.from_str("obsidian_blade") == UiIconStyle.ObsidianBlade
+    assert UiIconStyle.from_str("ruby_titanium") == UiIconStyle.RubyTitanium
+    assert UiIconStyle.BloodGlass.to_str() == "blood_glass"
+    assert UiIconStyle.ObsidianBlade.to_str() == "obsidian_blade"
+    assert UiIconStyle.RubyTitanium.to_str() == "ruby_titanium"
+    assert UiIconStyle.BloodGlass.display_name() == "Vidro & Sangue"
+    assert UiIconStyle.ObsidianBlade.display_name() == "Aço Facetado"
+    assert UiIconStyle.RubyTitanium.display_name() == "Titânio Rubi"
+    assert UiIconStyle.BloodGlass.to_u32() == 0u32
+    assert UiIconStyle.ObsidianBlade.to_u32() == 1u32
+    assert UiIconStyle.RubyTitanium.to_u32() == 2u32
+    let style_eff = m.set_ui_icon_style(UiIconStyle.ObsidianBlade)
+    assert m.ui_icon_style == UiIconStyle.ObsidianBlade
+    assert style_eff == [BrowserEffect.PersistPrefs]
+
+    let eng_eff = m.set_search_engine(SearchEngine.DuckDuckGo)
+    assert m.search_engine == SearchEngine.DuckDuckGo
+    assert eng_eff == [BrowserEffect.PersistPrefs]
+
+    let hib_eff = m.set_hibernation_minutes(0u64)
+    assert m.hibernation.timeout_ms == 0u64
+    assert hib_eff == [BrowserEffect.PersistPrefs]
+}
+
+test "close tab wakes neighbor and closes empty window" {
+    assert ThemeId.BloodDark.display_name() == "Blood Dark"
+    assert ThemeId.OledBlack.display_name() == "OLED Black"
+    assert SearchEngine.from_str("brave") == SearchEngine.Brave
+    assert SearchEngine.from_str("duckduckgo") == SearchEngine.DuckDuckGo
+    assert SearchEngine.from_str("bing") == SearchEngine.Bing
+    assert SearchEngine.from_str("other") == SearchEngine.Google
+    assert SearchEngine.Brave.to_str() == "brave"
+    assert SearchEngine.Brave.display_name() == "Brave Search"
+
+    let m = BrowserModel.new()
+    let (win_id, _) = m.open_window(WindowKind.Normal, "https://one.example", 10u64)
+    let t1 = m.windows[0u64].active_tab_id
+    let (t2, _) = m.new_tab(win_id, "https://two.example", false, 10u64)
+    let _ = m.sleep_tab_manual(win_id, t2)
+
+    m.on_source_changed(t1, "https://one.example/updated")
+    m.on_history_changed(t1, true, false)
+    assert m.windows[0u64].tabs[0u64].url == "https://one.example/updated"
+    assert m.windows[0u64].tabs[0u64].can_go_back
+    assert !m.windows[0u64].tabs[0u64].can_go_forward
+
+    // Closing active t1 activates hibernated t2 and recreates its WebView
+    let close_t1 = m.close_tab(win_id, t1, 50u64)
+    assert m.windows[0u64].active_tab_id == t2
+    assert close_t1.contains(BrowserEffect.DestroyWebView { tab_id: t1 })
+    assert close_t1.contains(BrowserEffect.CreateWebView {
+        window_id: win_id,
+        tab_id: t2,
+        in_private: false,
+        url: "https://two.example",
+    })
+
+    // Closing last tab closes the OS window
+    let close_t2 = m.close_tab(win_id, t2, 60u64)
+    assert m.windows.is_empty()
+    assert close_t2.contains(BrowserEffect.CloseOsWindow { window_id: win_id })
+}
+
+test "launch target normalization and cli url extraction" {
+    assert normalize_launch_target("http://example.com") == .Some("http://example.com")
+    assert normalize_launch_target("https://example.com/a?b=1") == .Some("https://example.com/a?b=1")
+    assert normalize_launch_target("HTTPS://Example.com/Path") == .Some("https://Example.com/Path")
+    assert normalize_launch_target("file:///C:/a.html") == .Some("file:///C:/a.html")
+    assert normalize_launch_target("aeven://newtab") == .Some("aeven://newtab")
+    assert normalize_launch_target("\"https://github.com/anomalyco\"") == .Some("https://github.com/anomalyco")
+    assert normalize_launch_target("C:\\Users\\Test\\My Page.html") == .Some("file:///C:/Users/Test/My%20Page.html")
+    assert normalize_launch_target("--smoke-aeven") is .None
+    assert normalize_launch_target("plainword") is .None
+    assert normalize_launch_target("   ") is .None
+
+    let cli: Vec<str> = [
+        "--data-dir",
+        "C:\\tmp\\dir",
+        "--smoke-aeven",
+        "https://a.example",
+        "C:\\doc\\index.html",
+    ]
+    let urls = extract_launch_urls(cli.view_of())
+    assert urls.len() == 2u64
+    assert urls[0u64] == "https://a.example"
+    assert urls[1u64] == "file:///C:/doc/index.html"
+}
+
+test "reopen closed tab restores index pin lifo caps at 25 and skips private" {
+    let m = BrowserModel.new()
+    let (wid, _) = m.open_window(WindowKind.Normal, "https://one.example", 10u64)
+    let (t2, _) = m.new_tab(wid, "https://two.example", false, 20u64)
+    let (t3, _) = m.new_tab(wid, "https://three.example", false, 30u64)
+    let (t_int, _) = m.new_tab(wid, NEWTAB_URL, false, 35u64)
+    m.on_title_changed(t2, "Two")
+    let _ = m.toggle_pin_tab(wid, t2)
+
+    // Internal tab should not enter closed_tabs stack
+    let _ = m.close_tab(wid, t_int, 40u64)
+    assert m.windows[0u64].closed_tabs.is_empty()
+
+    // Close t2 (index 1, pinned) then t3 (index 1 after t2 removed)
+    let _ = m.close_tab(wid, t2, 50u64)
+    let _ = m.close_tab(wid, t3, 60u64)
+    assert m.windows[0u64].closed_tabs.len() == 2u64
+
+    // LIFO reopen: t3 first
+    let (re1, eff1) = m.reopen_closed_tab(wid, 70u64)
+    assert re1 != 0u64
+    assert m.windows[0u64].active_tab_id == re1
+    assert m.windows[0u64].tabs[1u64].url == "https://three.example"
+    assert eff1.contains(BrowserEffect.PersistSession)
+
+    // Then t2 restored at index 0 (was pinned at 0) with pinned=true
+    let (re2, _) = m.reopen_closed_tab(wid, 80u64)
+    assert re2 != 0u64
+    assert m.windows[0u64].tabs[0u64].url == "https://two.example"
+    assert m.windows[0u64].tabs[0u64].title == "Two"
+    assert m.windows[0u64].tabs[0u64].pinned
+
+    // Empty stack is a no-op
+    let (re_none, eff_none) = m.reopen_closed_tab(wid, 90u64)
+    assert re_none == 0u64
+    assert eff_none.is_empty()
+
+    // Cap at 25
+    for k in 0u64..30u64 {
+        let (tk, _) = m.new_tab(wid, "https://site${k}.example", false, 100u64 + k)
+        let _ = m.close_tab(wid, tk, 200u64 + k)
+    }
+    assert m.windows[0u64].closed_tabs.len() == 25u64
+    assert m.windows[0u64].closed_tabs[0u64].url == "https://site5.example"
+
+    // Private window never records closed tabs
+    let (pwid, _) = m.open_window(WindowKind.Private, "https://secret1.example", 300u64)
+    let (pt2, _) = m.new_tab(pwid, "https://secret2.example", false, 310u64)
+    let _ = m.close_tab(pwid, pt2, 320u64)
+    assert m.windows[1u64].closed_tabs.is_empty()
+    let (pre, peff) = m.reopen_closed_tab(pwid, 330u64)
+    assert pre == 0u64
+    assert peff.is_empty()
+}
+
+test "tab mute zoom ladder hibernation wake and bookmarks bar" {
+    assert step_zoom_pct(100u32, 1i32) == 110u32
+    assert step_zoom_pct(110u32, 1i32) == 125u32
+    assert step_zoom_pct(500u32, 1i32) == 500u32
+    assert step_zoom_pct(100u32, -1i32) == 90u32
+    assert step_zoom_pct(25u32, -1i32) == 25u32
+    assert step_zoom_pct(175u32, 0i32) == 100u32
+    assert clamp_zoom_pct(10u32) == 25u32
+    assert clamp_zoom_pct(900u32) == 500u32
+
+    let m = BrowserModel.new()
+    let (wid, _) = m.open_window(WindowKind.Normal, "https://a.example", 10u64)
+    let t1 = m.windows[0u64].active_tab_id
+    let (t2, _) = m.new_tab(wid, "https://b.example", true, 20u64)
+
+    // Mute and zoom on active tab t2 emit SetTab* + PersistSession for normal window
+    let mute_eff = m.toggle_mute_tab(wid, t2)
+    assert m.windows[0u64].tabs[1u64].muted
+    assert mute_eff == [
+        BrowserEffect.SetTabMuted { tab_id: t2, muted: true },
+        BrowserEffect.PersistSession,
+    ]
+
+    let zoom_eff = m.adjust_tab_zoom(wid, 1i32)
+    assert m.windows[0u64].tabs[1u64].zoom_pct == 110u32
+    assert zoom_eff == [
+        BrowserEffect.SetTabZoom { tab_id: t2, zoom_pct: 110u32 },
+        BrowserEffect.PersistSession,
+    ]
+
+    let reset_eff = m.reset_tab_zoom(wid)
+    assert m.windows[0u64].tabs[1u64].zoom_pct == 100u32
+    assert reset_eff == [
+        BrowserEffect.SetTabZoom { tab_id: t2, zoom_pct: 100u32 },
+        BrowserEffect.PersistSession,
+    ]
+
+    m.on_zoom_changed(t2, 150u32)
+    assert m.windows[0u64].tabs[1u64].zoom_pct == 150u32
+
+    // Switch to t1, sleep t2, then wake t2 -> preserves mute and zoom
+    let _ = m.activate_tab(wid, t1, 30u64)
+    let _ = m.sleep_tab_manual(wid, t2)
+    let wake_eff = m.activate_tab(wid, t2, 40u64)
+    assert wake_eff.contains(BrowserEffect.SetTabMuted { tab_id: t2, muted: true })
+    assert wake_eff.contains(BrowserEffect.SetTabZoom { tab_id: t2, zoom_pct: 150u32 })
+
+    m.on_muted_changed(t2, false)
+    assert !m.windows[0u64].tabs[1u64].muted
+
+    // Bookmarks bar toggle persists prefs
+    assert !m.bookmarks_bar_open
+    let bm_eff = m.toggle_bookmarks_bar()
+    assert m.bookmarks_bar_open
+    assert bm_eff == [BrowserEffect.PersistPrefs]
+}
+
+test "download helpers format bytes file name percent and state" {
+    assert file_name_from_path("C:\\Users\\Test\\Downloads\\aeven-setup.exe") == "aeven-setup.exe"
+    assert file_name_from_path("/tmp/archive.tar.gz") == "archive.tar.gz"
+    assert file_name_from_path("   ") == "download"
+
+    assert format_bytes(0i64) == "0 B"
+    assert format_bytes(512i64) == "512 B"
+    assert format_bytes(2048i64) == "2 KB"
+    assert format_bytes(1_572_864i64) == "1.5 MB"
+    assert format_bytes(2_147_483_648i64) == "2.0 GB"
+
+    assert download_percent(0i64, 0i64) == 0u32
+    assert download_percent(25i64, 100i64) == 25u32
+    assert download_percent(150i64, 100i64) == 100u32
+
+    assert DownloadState.from_str("in_progress") == DownloadState.InProgress
+    assert DownloadState.from_str("completed") == DownloadState.Completed
+    assert DownloadState.from_str("canceled") == DownloadState.Canceled
+    assert DownloadState.from_str("unknown") == DownloadState.Interrupted
+    assert DownloadState.Completed.to_str() == "completed"
+}
+
+test "blocked entries count clear on navigation and domain overrides" {
+    let m = BrowserModel.new()
+    let (wid, _) = m.open_window(WindowKind.Normal, "https://news.example", 10u64)
+    let t1 = m.windows[0u64].active_tab_id
+
+    m.on_resource_blocked(t1, "ads.example.com")
+    m.on_resource_blocked(t1, "tracker.example.com")
+    m.on_resource_blocked(t1, "ads.example.com")
+
+    assert m.total_blocked == 3u64
+    assert m.windows[0u64].tabs[0u64].blocked_count == 3u64
+    assert m.windows[0u64].tabs[0u64].blocked_hosts.len() == 2u64
+    assert m.windows[0u64].tabs[0u64].blocked_entries.len() == 2u64
+    assert m.windows[0u64].tabs[0u64].blocked_entries[0u64].host == "ads.example.com"
+    assert m.windows[0u64].tabs[0u64].blocked_entries[0u64].count == 2u64
+    assert m.windows[0u64].tabs[0u64].blocked_entries[1u64].host == "tracker.example.com"
+    assert m.windows[0u64].tabs[0u64].blocked_entries[1u64].count == 1u64
+
+    // Navigating clears blocked_entries and blocked_hosts
+    let _ = m.submit_omnibox(wid, "https://other.example", 20u64)
+    assert m.windows[0u64].tabs[0u64].blocked_count == 0u64
+    assert m.windows[0u64].tabs[0u64].blocked_hosts.is_empty()
+    assert m.windows[0u64].tabs[0u64].blocked_entries.is_empty()
+
+    // Search and internal navigation also clear blocked_entries
+    m.on_resource_blocked(t1, "pixel.example.com")
+    assert m.windows[0u64].tabs[0u64].blocked_entries.len() == 1u64
+    let _ = m.submit_omnibox(wid, "blood language", 30u64)
+    assert m.windows[0u64].tabs[0u64].blocked_entries.is_empty()
+
+    m.on_resource_blocked(t1, "pixel.example.com")
+    let _ = m.submit_omnibox(wid, NEWTAB_URL, 40u64)
+    assert m.windows[0u64].tabs[0u64].blocked_entries.is_empty()
+
+    // Domain overrides: default, allow, block, unknown -> default, empty host -> []
+    assert m.domain_override_for("ads.example.com") == "default"
+
+    let empty_eff = m.set_domain_override("", "block")
+    assert empty_eff.is_empty()
+
+    let allow_eff = m.set_domain_override("ads.example.com", "allow")
+    assert m.domain_override_for("ads.example.com") == "allow"
+    assert allow_eff == [
+        BrowserEffect.SyncDomainOverride { host: "ads.example.com", action: "allow" },
+        BrowserEffect.PersistDomainOverride { host: "ads.example.com", action: "allow" },
+    ]
+
+    let block_eff = m.set_domain_override("ads.example.com", "block")
+    assert m.domain_override_for("ads.example.com") == "block"
+    assert block_eff == [
+        BrowserEffect.SyncDomainOverride { host: "ads.example.com", action: "block" },
+        BrowserEffect.PersistDomainOverride { host: "ads.example.com", action: "block" },
+    ]
+
+    let reset_eff = m.set_domain_override("ads.example.com", "anything_else")
+    assert m.domain_override_for("ads.example.com") == "default"
+    assert !m.domain_overrides.contains("ads.example.com")
+    assert reset_eff == [
+        BrowserEffect.SyncDomainOverride { host: "ads.example.com", action: "default" },
+        BrowserEffect.PersistDomainOverride { host: "ads.example.com", action: "default" },
+    ]
+}
+
+test "inline autocomplete suffix and suggestion index stepping" {
+    let suggestions: Vec<Suggestion> = [
+        Suggestion {
+            title: "GitHub",
+            url: "https://www.GitHub.com/",
+            kind: SuggestionKind.Bookmark,
+            score: 400u32,
+        },
+        Suggestion {
+            title: "Blood Lang",
+            url: "http://blood-lang.org/docs",
+            kind: SuggestionKind.History,
+            score: 300u32,
+        },
+    ]
+
+    // Match host stripping https://www. and case-insensitive
+    assert inline_autocomplete_suffix("git", suggestions.view_of()) == "Hub.com/"
+    assert inline_autocomplete_suffix("WWW.GIT", suggestions.view_of()) == "Hub.com/"
+    // Exact host match where suffix would be only "/" returns ""
+    assert inline_autocomplete_suffix("github.com", suggestions.view_of()) == ""
+    // http:// without www.
+    assert inline_autocomplete_suffix("blood-lang.org/d", suggestions.view_of()) == "ocs"
+    // No match, empty, whitespace, or query with space
+    assert inline_autocomplete_suffix("nomatch", suggestions.view_of()) == ""
+    assert inline_autocomplete_suffix("   ", suggestions.view_of()) == ""
+    assert inline_autocomplete_suffix("git hub", suggestions.view_of()) == ""
+
+    // step_suggestion_index: empty list
+    assert step_suggestion_index(-1i64, 0u64, 1i64) == -1i64
+    assert step_suggestion_index(0i64, 0u64, -1i64) == -1i64
+
+    // Down stepping with wrap via -1
+    assert step_suggestion_index(-1i64, 3u64, 1i64) == 0i64
+    assert step_suggestion_index(0i64, 3u64, 1i64) == 1i64
+    assert step_suggestion_index(1i64, 3u64, 1i64) == 2i64
+    assert step_suggestion_index(2i64, 3u64, 1i64) == -1i64
+
+    // Up stepping with wrap via -1
+    assert step_suggestion_index(-1i64, 3u64, -1i64) == 2i64
+    assert step_suggestion_index(2i64, 3u64, -1i64) == 1i64
+    assert step_suggestion_index(1i64, 3u64, -1i64) == 0i64
+    assert step_suggestion_index(0i64, 3u64, -1i64) == -1i64
+
+    // Zero delta clamps invalid indices to -1
+    assert step_suggestion_index(1i64, 3u64, 0i64) == 1i64
+    assert step_suggestion_index(5i64, 3u64, 0i64) == -1i64
+    assert step_suggestion_index(-1i64, 3u64, 0i64) == -1i64
+}
+
+test "vertical tabs and move tab respects boundaries and pinned barrier" {
+    let m = BrowserModel.new()
+    assert !m.vertical_tabs
+    let vt_eff = m.set_vertical_tabs(true)
+    assert m.vertical_tabs
+    assert vt_eff == [BrowserEffect.PersistPrefs]
+
+    let (wid, _) = m.open_window(WindowKind.Normal, "https://one.example", 10u64)
+    let t1 = m.windows[0u64].active_tab_id
+    let (t2, _) = m.new_tab(wid, "https://two.example", false, 20u64)
+    let (t3, _) = m.new_tab(wid, "https://three.example", false, 30u64)
+
+    // Pin t1 so t1 is pinned and t2, t3 are unpinned
+    let _ = m.toggle_pin_tab(wid, t1)
+
+    // Cannot move t1 left (boundary) or right (pinned -> unpinned barrier)
+    assert m.move_tab(wid, t1, -1i64).is_empty()
+    assert m.move_tab(wid, t1, 1i64).is_empty()
+
+    // Cannot move t2 left across pinned barrier
+    assert m.move_tab(wid, t2, -1i64).is_empty()
+
+    // Move t2 right swaps with t3
+    let mv_eff = m.move_tab(wid, t2, 1i64)
+    assert mv_eff == [BrowserEffect.PersistSession]
+    assert m.windows[0u64].tabs[1u64].id == t3
+    assert m.windows[0u64].tabs[2u64].id == t2
+
+    // Cannot move t2 right past end
+    assert m.move_tab(wid, t2, 1i64).is_empty()
+
+    // Delta 0 is no-op
+    assert m.move_tab(wid, t2, 0i64).is_empty()
+
+    // Move t2 back left swaps with t3
+    let mv_back = m.move_tab(wid, t2, -1i64)
+    assert mv_back == [BrowserEffect.PersistSession]
+    assert m.windows[0u64].tabs[1u64].id == t2
+    assert m.windows[0u64].tabs[2u64].id == t3
+}
+
+test "tab groups lifecycle cycle color collapse ungroup and auto prune" {
+    let m = BrowserModel.new()
+    let (wid, _) = m.open_window(WindowKind.Normal, "https://a.example", 10u64)
+    let t1 = m.windows[0u64].active_tab_id
+    let (t2, _) = m.new_tab(wid, "https://b.example", false, 20u64)
+    let (t3, _) = m.new_tab(wid, "https://c.example", false, 30u64)
+
+    // Create group with defaults -> "Grupo 1", color "accent"
+    let cg1 = m.create_tab_group(wid, t1, "", "")
+    assert cg1 == [BrowserEffect.PersistSession]
+    assert m.windows[0u64].tab_groups.len() == 1u64
+    let g1 = m.windows[0u64].tab_groups[0u64].id
+    assert g1 == 1u64
+    assert m.windows[0u64].tab_groups[0u64].title == "Grupo 1"
+    assert m.windows[0u64].tab_groups[0u64].color == "accent"
+    assert !m.windows[0u64].tab_groups[0u64].collapsed
+    assert m.windows[0u64].tabs[0u64].group_id == g1
+
+    // Toggle collapse and cycle color
+    m.toggle_group_collapsed(wid, g1)
+    assert m.windows[0u64].tab_groups[0u64].collapsed
+    m.toggle_group_collapsed(wid, g1)
+    assert !m.windows[0u64].tab_groups[0u64].collapsed
+
+    m.cycle_group_color(wid, g1)
+    assert m.windows[0u64].tab_groups[0u64].color == "blue"
+    m.cycle_group_color(wid, g1)
+    assert m.windows[0u64].tab_groups[0u64].color == "green"
+    m.cycle_group_color(wid, g1)
+    assert m.windows[0u64].tab_groups[0u64].color == "amber"
+    m.cycle_group_color(wid, g1)
+    assert m.windows[0u64].tab_groups[0u64].color == "purple"
+    m.cycle_group_color(wid, g1)
+    assert m.windows[0u64].tab_groups[0u64].color == "accent"
+
+    // Create second group with custom title and default color ("blue")
+    let cg2 = m.create_tab_group(wid, t2, "Work", "")
+    assert cg2 == [BrowserEffect.PersistSession]
+    assert m.windows[0u64].tab_groups.len() == 2u64
+    let g2 = m.windows[0u64].tab_groups[1u64].id
+    assert g2 == 2u64
+    assert m.windows[0u64].tab_groups[1u64].title == "Work"
+    assert m.windows[0u64].tab_groups[1u64].color == "blue"
+
+    // Assign nonexistent group is no-op
+    assert m.assign_tab_group(wid, t3, 999u64).is_empty()
+    assert m.windows[0u64].tabs[2u64].group_id == 0u64
+
+    // Cycle t3: 0 -> g1 -> g2 -> 0
+    let _ = m.cycle_tab_group(wid, t3)
+    assert m.windows[0u64].tabs[2u64].group_id == g1
+    let _ = m.cycle_tab_group(wid, t3)
+    assert m.windows[0u64].tabs[2u64].group_id == g2
+    let _ = m.cycle_tab_group(wid, t3)
+    assert m.windows[0u64].tabs[2u64].group_id == 0u64
+
+    // Closing t2 (the only tab in g2) automatically prunes g2
+    let _ = m.close_tab(wid, t2, 40u64)
+    assert m.windows[0u64].tab_groups.len() == 1u64
+    assert m.windows[0u64].tab_groups[0u64].id == g1
+
+    // Ungroup g1 clears t1.group_id and removes g1
+    let ug_eff = m.ungroup_tab_group(wid, g1)
+    assert ug_eff == [BrowserEffect.PersistSession]
+    assert m.windows[0u64].tab_groups.is_empty()
+    assert m.windows[0u64].tabs[0u64].group_id == 0u64
+
+    // Cycle on window with no groups creates a new group automatically
+    let cy_new = m.cycle_tab_group(wid, t1)
+    assert cy_new == [BrowserEffect.PersistSession]
+    assert m.windows[0u64].tab_groups.len() == 1u64
+    assert m.windows[0u64].tabs[0u64].group_id == m.windows[0u64].tab_groups[0u64].id
+}
+
+test "toggle_pin_tab relocates tabs contiguously and preserves active tab" {
+    let m = BrowserModel.new()
+    let (wid, _) = m.open_window(WindowKind.Normal, "https://a.example", 10u64)
+    let t1 = m.windows[0u64].active_tab_id
+    let (t2, _) = m.new_tab(wid, "https://b.example", false, 20u64)
+    let (t3, _) = m.new_tab(wid, "https://c.example", true, 30u64)
+    assert m.windows[0u64].active_tab_id == t3
+
+    // Pin t3 -> moves to index 0, active_tab_id stays t3
+    let _ = m.toggle_pin_tab(wid, t3)
+    assert m.windows[0u64].tabs[0u64].id == t3
+    assert m.windows[0u64].tabs[0u64].pinned
+    assert m.windows[0u64].tabs[1u64].id == t1
+    assert m.windows[0u64].tabs[2u64].id == t2
+    assert m.windows[0u64].active_tab_id == t3
+
+    // Pin t2 -> moves to index 1 (right after t3)
+    let _ = m.toggle_pin_tab(wid, t2)
+    assert m.windows[0u64].tabs[0u64].id == t3
+    assert m.windows[0u64].tabs[1u64].id == t2
+    assert m.windows[0u64].tabs[2u64].id == t1
+    assert m.windows[0u64].active_tab_id == t3
+
+    // Unpin t3 -> moves right after remaining pinned tab t2 -> [t2(p), t3(u), t1(u)]
+    let _ = m.toggle_pin_tab(wid, t3)
+    assert m.windows[0u64].tabs[0u64].id == t2
+    assert m.windows[0u64].tabs[0u64].pinned
+    assert m.windows[0u64].tabs[1u64].id == t3
+    assert !m.windows[0u64].tabs[1u64].pinned
+    assert m.windows[0u64].tabs[2u64].id == t1
+    assert m.windows[0u64].active_tab_id == t3
+}
+
+test "on_source_changed resets blocked stats on host change and clears audio on newtab" {
+    let m = BrowserModel.new()
+    let (wid, _) = m.open_window(WindowKind.Normal, "https://site-a.example/page1", 10u64)
+    let t1 = m.windows[0u64].active_tab_id
+
+    m.on_resource_blocked(t1, "ads.example.com")
+    m.on_audio_changed(t1, true)
+    let _ = m.toggle_mute_tab(wid, t1)
+    assert m.windows[0u64].tabs[0u64].blocked_count == 1u64
+    assert m.windows[0u64].tabs[0u64].audible
+    assert m.windows[0u64].tabs[0u64].muted
+
+    // Same-host navigation keeps blocked_count
+    m.on_source_changed(t1, "https://site-a.example/page2")
+    assert m.windows[0u64].tabs[0u64].blocked_count == 1u64
+    assert m.windows[0u64].tabs[0u64].audible
+
+    // Different-host navigation resets blocked stats
+    m.on_source_changed(t1, "https://site-b.example/home")
+    assert m.windows[0u64].tabs[0u64].blocked_count == 0u64
+    assert m.windows[0u64].tabs[0u64].blocked_hosts.is_empty()
+    assert m.windows[0u64].tabs[0u64].blocked_entries.is_empty()
+
+    // Internal URL clears audio and muted too
+    m.on_resource_blocked(t1, "track.example.com")
+    m.on_source_changed(t1, NEWTAB_URL)
+    assert m.windows[0u64].tabs[0u64].blocked_count == 0u64
+    assert !m.windows[0u64].tabs[0u64].audible
+    assert !m.windows[0u64].tabs[0u64].muted
+
+    // SidebarTab roundtrip & set_sidebar_tab emits PersistPrefs
+    assert SidebarTab.Bookmarks.to_str() == "bookmarks"
+    assert SidebarTab.History.to_str() == "history"
+    assert SidebarTab.Tabs.to_str() == "tabs"
+    assert SidebarTab.from_str("history") == SidebarTab.History
+    assert SidebarTab.from_str("tabs") == SidebarTab.Tabs
+    assert SidebarTab.from_str("unknown") == SidebarTab.Bookmarks
+    let sb_eff = m.set_sidebar_tab(wid, SidebarTab.History)
+    assert sb_eff == [BrowserEffect.PersistPrefs]
+    assert m.windows[0u64].sidebar_tab == SidebarTab.History
+    assert m.windows[0u64].sidebar_open
+}

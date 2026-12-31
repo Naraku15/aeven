@@ -1,0 +1,349 @@
+namespace store
+
+test "migrate is idempotent across reopen" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("aeven_store_")?
+        defer td.close_quiet()
+        let db_path = td.join("nested/aeven.db")?
+
+        {
+            let s1 = Store.open(db_path)?
+            defer s1.close()
+            s1.record_visit("https://blood.lang", "Blood", 1000i64)?
+        }
+
+        let s2 = Store.open(db_path)?
+        defer s2.close()
+        let hist = s2.recent_history(10u64)?
+        assert hist.len() == 1u64
+        assert hist[0].url == "https://blood.lang"
+        assert hist[0].visit_count == 1i64
+    }
+}
+
+test "history record_visit upsert search recent and clear" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("aeven_store_")?
+        defer td.close_quiet()
+        let db_path = td.join("history.db")?
+
+        let s = Store.open(db_path)?
+        defer s.close()
+
+        s.record_visit("https://example.com", "Example Old", 100i64)?
+        s.record_visit("https://rust-lang.org", "Rust Lang", 200i64)?
+        s.record_visit("https://example.com", "Example New", 300i64)?
+
+        let recent = s.recent_history(10u64)?
+        assert recent.len() == 2u64
+        assert recent[0].url == "https://example.com"
+        assert recent[0].title == "Example New"
+        assert recent[0].visited_at_ms == 300i64
+        assert recent[0].visit_count == 2i64
+        assert recent[1].url == "https://rust-lang.org"
+        assert recent[1].visit_count == 1i64
+
+        let hits = s.search_history("EXAMPLE", 10u64)?
+        assert hits.len() == 1u64
+        assert hits[0].url == "https://example.com"
+        assert hits[0].visit_count == 2i64
+
+        let title_hits = s.search_history("lang", 10u64)?
+        assert title_hits.len() == 1u64
+        assert title_hits[0].url == "https://rust-lang.org"
+
+        let limited = s.recent_history(1u64)?
+        assert limited.len() == 1u64
+
+        s.clear_history()?
+        let after_clear = s.recent_history(10u64)?
+        assert after_clear.is_empty()
+    }
+}
+
+test "bookmarks crud upsert and is_bookmarked" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("aeven_store_")?
+        defer td.close_quiet()
+        let db_path = td.join("bookmarks.db")?
+
+        let s = Store.open(db_path)?
+        defer s.close()
+
+        assert !s.is_bookmarked("https://aeven.dev")?
+
+        s.add_bookmark("https://aeven.dev", "Aeven", "Dev", 1000i64)?
+        s.add_bookmark("https://docs.blood.lang", "Blood Docs", "Bookmarks", 2000i64)?
+        assert s.is_bookmarked("https://aeven.dev")?
+
+        // Upsert updates existing URL
+        s.add_bookmark("https://aeven.dev", "Aeven Browser", "Pinned", 3000i64)?
+        let list = s.list_bookmarks()?
+        assert list.len() == 2u64
+        assert list[0].url == "https://aeven.dev"
+        assert list[0].title == "Aeven Browser"
+        assert list[0].folder == "Pinned"
+        assert list[0].created_at_ms == 3000i64
+
+        s.remove_bookmark("https://aeven.dev")?
+        assert !s.is_bookmarked("https://aeven.dev")?
+        let remaining = s.list_bookmarks()?
+        assert remaining.len() == 1u64
+        assert remaining[0].url == "https://docs.blood.lang"
+    }
+}
+
+test "site shields get set update and list" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("aeven_store_")?
+        defer td.close_quiet()
+        let db_path = td.join("shields.db")?
+
+        let s = Store.open(db_path)?
+        defer s.close()
+
+        assert s.get_site_shield("ads.example.com")?.is_none()
+
+        s.set_site_shield("z.example.com", "strict")?
+        s.set_site_shield("a.example.com", "standard")?
+        s.set_site_shield("a.example.com", "off")?
+
+        assert s.get_site_shield("a.example.com")? == .Some("off")
+        assert s.get_site_shield("z.example.com")? == .Some("strict")
+
+        let all = s.list_site_shields()?
+        assert all.len() == 2u64
+        assert all[0].host == "a.example.com"
+        assert all[0].level == "off"
+        assert all[1].host == "z.example.com"
+        assert all[1].level == "strict"
+    }
+}
+
+test "prefs defaults and save roundtrip" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("aeven_store_")?
+        defer td.close_quiet()
+        let db_path = td.join("prefs.db")?
+
+        let s = Store.open(db_path)?
+        defer s.close()
+
+        let def = s.load_prefs()?
+        assert def.theme == "blood_dark"
+        assert def.app_icon == "emblem_ruby"
+        assert def.ui_icon_style == "ruby_titanium"
+        assert def.search_engine == "google"
+        assert def.hibernation_minutes == 10u64
+        assert def.sidebar_open == false
+        assert def.sidebar_tab == "bookmarks"
+        assert def.bookmarks_bar_open == false
+        assert def.vertical_tabs == false
+        assert def.total_blocked == 0u64
+        assert def.shields_lists_updated_ms == 0i64
+
+        let custom = BrowserPrefs {
+            theme: "obsidian_light",
+            app_icon: "garnet",
+            ui_icon_style: "obsidian_blade",
+            search_engine: "duckduckgo",
+            hibernation_minutes: 25u64,
+            sidebar_open: true,
+            sidebar_tab: "tabs",
+            bookmarks_bar_open: true,
+            vertical_tabs: true,
+            total_blocked: 4281u64,
+            shields_lists_updated_ms: 1735568252000i64,
+        }
+        s.save_prefs(custom)?
+
+        let loaded = s.load_prefs()?
+        assert loaded.theme == "obsidian_light"
+        assert loaded.app_icon == "garnet"
+        assert loaded.ui_icon_style == "obsidian_blade"
+        assert loaded.search_engine == "duckduckgo"
+        assert loaded.hibernation_minutes == 25u64
+        assert loaded.sidebar_open == true
+        assert loaded.sidebar_tab == "tabs"
+        assert loaded.bookmarks_bar_open == true
+        assert loaded.vertical_tabs == true
+        assert loaded.total_blocked == 4281u64
+        assert loaded.shields_lists_updated_ms == 1735568252000i64
+
+        loaded.vertical_tabs = false
+        s.save_prefs(loaded)?
+        let reloaded = s.load_prefs()?
+        assert reloaded.vertical_tabs == false
+    }
+}
+
+test "shield domain rules set list replace and delete" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("aeven_store_")?
+        defer td.close_quiet()
+        let db_path = td.join("domain_rules.db")?
+
+        let s = Store.open(db_path)?
+        defer s.close()
+
+        assert s.list_domain_rules()?.is_empty()
+
+        s.set_domain_rule("tracker.example.com", "block")?
+        s.set_domain_rule("analytics.example.com", "allow")?
+        s.set_domain_rule("tracker.example.com", "allow")?
+
+        let rules = s.list_domain_rules()?
+        assert rules.len() == 2u64
+        assert rules[0].host == "analytics.example.com"
+        assert rules[0].action == "allow"
+        assert rules[1].host == "tracker.example.com"
+        assert rules[1].action == "allow"
+
+        s.delete_domain_rule("analytics.example.com")?
+        let after = s.list_domain_rules()?
+        assert after.len() == 1u64
+        assert after[0].host == "tracker.example.com"
+        assert after[0].action == "allow"
+    }
+}
+
+test "downloads insert update progress list and clear" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("aeven_store_")?
+        defer td.close_quiet()
+        let db_path = td.join("downloads.db")?
+
+        let s = Store.open(db_path)?
+        defer s.close()
+
+        let id1 = s.insert_download(
+            "https://example.com/a.zip",
+            "a.zip",
+            "C:\\Users\\Test\\Downloads\\a.zip",
+            1000i64,
+            "in_progress",
+            100i64,
+        )?
+        assert id1 > 0i64
+        let id2 = s.insert_download(
+            "https://example.com/b.iso",
+            "b.iso",
+            "C:\\Users\\Test\\Downloads\\b.iso",
+            5000i64,
+            "in_progress",
+            200i64,
+        )?
+        assert id2 > id1
+
+        s.update_download_progress(id1, 1000i64, 1000i64, "completed")?
+        let list = s.list_downloads(10u64)?
+        assert list.len() == 2u64
+        assert list[0].id == id2
+        assert list[0].file_name == "b.iso"
+        assert list[1].id == id1
+        assert list[1].received_bytes == 1000i64
+        assert list[1].state == "completed"
+
+        s.clear_downloads()?
+        assert s.list_downloads(10u64)?.is_empty()
+    }
+}
+
+test "session save and load roundtrip ordered" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("aeven_store_")?
+        defer td.close_quiet()
+        let db_path = td.join("session.db")?
+
+        let s = Store.open(db_path)?
+        defer s.close()
+
+        let tabs: Vec<SessionTabRow> = [
+            SessionTabRow { window_ix: 1u64, tab_ix: 0u64, url: "https://w1t0", title: "W1T0", pinned: false, active: true },
+            SessionTabRow { window_ix: 0u64, tab_ix: 1u64, url: "https://w0t1", title: "W0T1", pinned: false, active: false },
+            SessionTabRow { window_ix: 0u64, tab_ix: 0u64, url: "https://w0t0", title: "W0T0", pinned: true, active: true },
+        ]
+        s.save_session(tabs)?
+
+        let loaded = s.load_session()?
+        assert loaded.len() == 3u64
+        assert loaded[0].window_ix == 0u64
+        assert loaded[0].tab_ix == 0u64
+        assert loaded[0].url == "https://w0t0"
+        assert loaded[0].pinned == true
+        assert loaded[0].active == true
+
+        assert loaded[1].window_ix == 0u64
+        assert loaded[1].tab_ix == 1u64
+        assert loaded[1].url == "https://w0t1"
+        assert loaded[1].pinned == false
+        assert loaded[1].active == false
+
+        assert loaded[2].window_ix == 1u64
+        assert loaded[2].tab_ix == 0u64
+        assert loaded[2].url == "https://w1t0"
+
+        // Overwriting session replaces previous rows and round-trips extended fields
+        let tabs2: Vec<SessionTabRow> = [
+            SessionTabRow {
+                window_ix: 0u64,
+                tab_ix: 0u64,
+                url: "https://fresh",
+                title: "Fresh",
+                pinned: false,
+                active: true,
+                muted: true,
+                zoom_pct: 125u32,
+                group_id: 3u64,
+                group_title: "Work",
+                group_color: "blue",
+                group_collapsed: true,
+            },
+        ]
+        s.save_session(tabs2)?
+        let loaded2 = s.load_session()?
+        assert loaded2.len() == 1u64
+        assert loaded2[0].url == "https://fresh"
+        assert loaded2[0].muted == true
+        assert loaded2[0].zoom_pct == 125u32
+        assert loaded2[0].group_id == 3u64
+        assert loaded2[0].group_title == "Work"
+        assert loaded2[0].group_color == "blue"
+        assert loaded2[0].group_collapsed == true
+    }
+}
+
+test "migrate upgrades legacy session_tabs table without losing rows" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("aeven_store_mig_")?
+        defer td.close_quiet()
+        let db_path = td.join("legacy.db")?
+
+        // Create legacy 6-column session_tabs schema directly
+        {
+            let db = bsqlite.Database.open_rw(db_path)?
+            defer db.close()
+            let _ = db.exec(
+                "CREATE TABLE session_tabs (window_ix INTEGER NOT NULL, tab_ix INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (window_ix, tab_ix))"
+            )?
+            let _ = db.exec(
+                "INSERT INTO session_tabs (window_ix, tab_ix, url, title, pinned, active) VALUES (0, 0, 'https://legacy.example', 'Legacy', 1, 1)"
+            )?
+        }
+
+        // Store.open runs migrate() which alters session_tabs cleanly
+        let s = Store.open(db_path)?
+        defer s.close()
+        let rows = s.load_session()?
+        assert rows.len() == 1u64
+        assert rows[0].url == "https://legacy.example"
+        assert rows[0].pinned == true
+        assert rows[0].active == true
+        assert rows[0].muted == false
+        assert rows[0].zoom_pct == 100u32
+        assert rows[0].group_id == 0u64
+        assert rows[0].group_title == ""
+        assert rows[0].group_color == ""
+        assert rows[0].group_collapsed == false
+    }
+}

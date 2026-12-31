@@ -1,0 +1,158 @@
+namespace shields
+
+pub const EASYLIST_URL: str = "https://easylist.to/easylist/easylist.txt"
+pub const EASYPRIVACY_URL: str = "https://easylist.to/easylist/easyprivacy.txt"
+pub const EASYLIST_FILE: str = "easylist.txt"
+pub const EASYPRIVACY_FILE: str = "easyprivacy.txt"
+
+/// Built-in curated EasyList / EasyPrivacy subset for Aeven Shields v0.1.
+pub fn default_filter_list() -> str {
+    """
+[Adblock Plus 2.0]
+! Aeven Shields Built-in Filter List v0.1
+! Major ad networks and trackers
+
+! Google Ads & Analytics
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||google-analytics.com^
+||googletagmanager.com^
+||googletagservices.com^
+||pagead2.googlesyndication.com^
+||adservice.google.com^
+||fundingchoicesmessages.google.com^
+
+! Meta / Facebook / Microsoft / Yahoo
+||connect.facebook.net^$$third-party
+||pixel.facebook.com^
+||bat.bing.com^
+||ads.yahoo.com^
+||analytics.yahoo.com^
+
+! Measurement & Programmatic Ad Tech
+||scorecardresearch.com^
+||quantserve.com^
+||taboola.com^
+||outbrain.com^
+||criteo.com^
+||criteo.net^
+||adnxs.com^
+||pubmatic.com^
+||rubiconproject.com^
+||openx.net^
+||casalemedia.com^
+||amazon-adsystem.com^
+||adsrvr.org^
+||bidswitch.net^
+||sharethrough.com^
+||teads.tv^
+||mgid.com^
+||revcontent.com^
+||zedo.com^
+||adroll.com^
+||moatads.com^
+||doubleverify.com^
+||adsafeprotected.com^
+||mathtag.com^
+||turn.com^
+||tapad.com^
+||dotomi.com^
+||mediaplex.com^
+||serving-sys.com^
+||flashtalking.com^
+||innovid.com^
+||spotxchange.com^
+||indexww.com^
+||smartadserver.com^
+||33across.com^
+||yieldmo.com^
+||gumgum.com^
+||triplelift.com^
+||sovrn.com^
+||lijit.com^
+||media.net^
+||buysellads.com^
+||carbonads.com^
+||propellerads.com^
+||popads.net^
+||adsterra.com^
+||exoclick.com^
+||trafficjunky.net^
+
+! Analytics, Session Replay & Data Brokers
+||hotjar.com^
+||mixpanel.com^
+||segment.io^
+||segment.com^$$third-party
+||amplitude.com^
+||fullstory.com^
+||clarity.ms^
+||newrelic.com^$$third-party
+||nr-data.net^
+||omtrdc.net^
+||2o7.net^
+||demdex.net^
+||krxd.net^
+||bluekai.com^
+||exelator.com^
+||rlcdn.com^
+||chartbeat.com^
+||chartbeat.net^
+||optimizely.com^
+||crazyegg.com^
+||mouseflow.com^
+||luckyorange.com^
+||heapanalytics.com^
+||kissmetrics.com^
+
+! Mobile Attribution & Marketing Automation
+||branch.io^$$third-party
+||app.link^$$third-party
+||adjust.com^$$third-party
+||appsflyer.com^
+||onesignal.com^$$third-party
+||braze.com^$$third-party
+||clevertap.com^$$third-party
+
+! Social Trackers
+||analytics.tiktok.com^
+||ads-twitter.com^
+||analytics.twitter.com^
+||static.ads-twitter.com^
+||ads.linkedin.com^
+||px.ads.linkedin.com^
+||snap.licdn.com^
+||ads.pinterest.com^
+||ct.pinterest.com^
+||ads.reddit.com^
+||events.reddit.com^
+
+! Aggressive-only Telemetry & Error Trackers
+||sentry.io^$$third-party,aggressive
+||bugsnag.com^$$third-party,aggressive
+||rollbar.com^$$third-party,aggressive
+||logrocket.com^$$third-party,aggressive
+||datadoghq.com^$$third-party,aggressive
+||posthog.com^$$third-party,aggressive
+||plausible.io^$$third-party,aggressive
+||intercom.io^$$third-party,aggressive
+
+! Safe Global Cosmetic Filters
+##.adsbygoogle
+##ins.adsbygoogle
+##[id^="google_ads_iframe"]
+##[id^="div-gpt-ad"]
+##.ad-banner
+##.ad-container
+##.ad-wrapper
+##.ad-slot
+##.sponsored-content
+##.sponsored-post
+##.taboola-container
+##.trc_rbox_container
+##.OUTBRAIN
+##.ob-widget
+##[data-ad-slot]
+"""
+}

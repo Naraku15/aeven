@@ -1,0 +1,1141 @@
+namespace core
+
+@derive(Eq, Show, Copy)
+pub enum WindowKind {
+    Normal
+    Private
+}
+
+@derive(Eq, Show, Copy)
+pub enum DrawerKind {
+    None
+    Shields
+    Settings
+    Downloads
+    Menu
+}
+
+@derive(Eq, Show, Copy)
+pub enum SidebarTab {
+    Bookmarks
+    History
+    Tabs
+}
+
+pub fn SidebarTab.to_str(t: SidebarTab) -> str {
+    match t {
+        SidebarTab.Bookmarks => "bookmarks"
+        SidebarTab.History => "history"
+        SidebarTab.Tabs => "tabs"
+    }
+}
+
+pub fn SidebarTab.from_str(s: str) -> SidebarTab {
+    if s == "history" { SidebarTab.History }
+    else if s == "tabs" { SidebarTab.Tabs }
+    else { SidebarTab.Bookmarks }
+}
+
+@derive(Eq, Show)
+pub enum BrowserEffect {
+    CreateWebView { window_id: u64, tab_id: u64, in_private: bool, url: str }
+    DestroyWebView { tab_id: u64 }
+    NavigateWebView { tab_id: u64, url: str }
+    ReloadWebView { tab_id: u64 }
+    StopWebView { tab_id: u64 }
+    GoBack { tab_id: u64 }
+    GoForward { tab_id: u64 }
+    OpenDevTools { tab_id: u64 }
+    SetTabMuted { tab_id: u64, muted: bool }
+    SetTabZoom { tab_id: u64, zoom_pct: u32 }
+    SyncTabShields { tab_id: u64, host: str, level: shields.ShieldLevel }
+    OpenOsWindow { window_id: u64, is_private: bool }
+    CloseOsWindow { window_id: u64 }
+    SyncWindowTheme { theme: ThemeId }
+    SyncWindowIcon { icon: AppIconId }
+    PersistVisit { url: str, title: str, now_ms: i64 }
+    PersistSession
+    PersistPrefs
+    PersistSiteShield { host: str, level: shields.ShieldLevel }
+    SyncDomainOverride { host: str, action: str }
+    PersistDomainOverride { host: str, action: str }
+    PersistBookmarkAdd { url: str, title: str }
+    PersistBookmarkRemove { url: str }
+}
+
+pub struct BrowserWindow {
+    pub id: u64
+    pub kind: WindowKind
+    pub tabs: Vec<TabState>
+    pub active_tab_id: u64
+    pub sidebar_open: bool
+    pub sidebar_tab: SidebarTab
+    pub drawer: DrawerKind
+    pub closed_tabs: Vec<ClosedTab> = []
+    pub tab_groups: Vec<TabGroup> = []
+    pub next_group_id: u64 = 1u64
+}
+
+pub struct BrowserModel {
+    pub windows: Vec<BrowserWindow>
+    pub next_window_id: u64
+    pub next_tab_id: u64
+    pub theme: ThemeId
+    pub app_icon: AppIconId
+    pub ui_icon_style: UiIconStyle
+    pub search_engine: SearchEngine
+    pub hibernation: HibernationConfig
+    pub bookmarks_bar_open: bool = false
+    pub vertical_tabs: bool = false
+    pub total_blocked: u64
+    pub site_shields: Map<str, shields.ShieldLevel>
+    pub domain_overrides: Map<str, str>
+}
+
+pub fn BrowserModel.new() -> BrowserModel {
+    BrowserModel {
+        windows: [],
+        next_window_id: 1u64,
+        next_tab_id: 1u64,
+        theme: ThemeId.BloodDark,
+        app_icon: AppIconId.EmblemRuby,
+        ui_icon_style: UiIconStyle.RubyTitanium,
+        search_engine: SearchEngine.Google,
+        hibernation: HibernationConfig { timeout_ms: 600_000u64 },
+        bookmarks_bar_open: false,
+        vertical_tabs: false,
+        total_blocked: 0u64,
+        site_shields: Map.new(),
+        domain_overrides: Map.new(),
+    }
+}
+
+priv fn find_window_idx(m: BrowserModel, window_id: u64) -> Option<u64> {
+    for i in 0u64..m.windows.len() {
+        if m.windows[i].id == window_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_tab_idx(tabs: [TabState], tab_id: u64) -> Option<u64> {
+    for i in 0u64..tabs.len() {
+        if tabs[i].id == tab_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_group_idx(groups: [TabGroup], group_id: u64) -> Option<u64> {
+    for i in 0u64..groups.len() {
+        if groups[i].id == group_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn default_group_color(gid: u64) -> str {
+    let idx = if gid > 0u64 { (gid - 1u64) % 5u64 } else { 0u64 }
+    if idx == 1u64 { "blue" }
+    else if idx == 2u64 { "green" }
+    else if idx == 3u64 { "amber" }
+    else if idx == 4u64 { "purple" }
+    else { "accent" }
+}
+
+priv fn next_group_color(cur: str) -> str {
+    if cur == "accent" { "blue" }
+    else if cur == "blue" { "green" }
+    else if cur == "green" { "amber" }
+    else if cur == "amber" { "purple" }
+    else { "accent" }
+}
+
+priv fn prune_empty_tab_groups(mut win: BrowserWindow) {
+    if win.tab_groups.is_empty() { return }
+    let kept: Vec<TabGroup> = []
+    for gi in 0u64..win.tab_groups.len() {
+        let gid = win.tab_groups[gi].id
+        let has_tab = false
+        for ti in 0u64..win.tabs.len() {
+            if win.tabs[ti].group_id == gid {
+                has_tab = true
+                break
+            }
+        }
+        if has_tab {
+            kept.push(win.tab_groups[gi].clone())
+        }
+    }
+    win.tab_groups = kept
+}
+
+priv fn find_tab_location(m: BrowserModel, tab_id: u64) -> Option<(u64, u64)> {
+    for wi in 0u64..m.windows.len() {
+        for ti in 0u64..m.windows[wi].tabs.len() {
+            if m.windows[wi].tabs[ti].id == tab_id {
+                return .Some((wi, ti))
+            }
+        }
+    }
+    .None
+}
+
+priv fn extract_url_host(url: str) -> str {
+    let start: u64 = 0u64
+    if url.starts_with("https://") {
+        start = 8u64
+    } else if url.starts_with("http://") {
+        start = 7u64
+    } else {
+        return ""
+    }
+    let rest = url[start..url.len()]
+    let end = rest.len()
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 58u8 || b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+    }
+    rest[0u64..end].clone()
+}
+
+priv fn remove_window_at(mut windows: Vec<BrowserWindow>, idx: u64) {
+    let next: Vec<BrowserWindow> = []
+    for i in 0u64..windows.len() {
+        if i != idx {
+            next.push(windows[i].clone())
+        }
+    }
+    windows = next
+}
+
+priv fn remove_tab_at(mut tabs: Vec<TabState>, idx: u64) {
+    let next: Vec<TabState> = []
+    for i in 0u64..tabs.len() {
+        if i != idx {
+            next.push(tabs[i].clone())
+        }
+    }
+    tabs = next
+}
+
+priv fn insert_tab_at(mut tabs: Vec<TabState>, idx: u64, move tab: TabState) {
+    let clamped = if idx > tabs.len() { tabs.len() } else { idx }
+    let next: Vec<TabState> = Vec.with_capacity(tabs.len() + 1u64)
+    for i in 0u64..clamped {
+        next.push(tabs[i].clone())
+    }
+    next.push(move tab)
+    for i in clamped..tabs.len() {
+        next.push(tabs[i].clone())
+    }
+    tabs = next
+}
+
+priv fn push_closed_tab(mut stack: Vec<ClosedTab>, move entry: ClosedTab) {
+    let max_closed = 25u64
+    if stack.len() >= max_closed {
+        let trimmed: Vec<ClosedTab> = Vec.with_capacity(max_closed)
+        for i in 1u64..stack.len() {
+            trimmed.push(stack[i].clone())
+        }
+        stack = trimmed
+    }
+    stack.push(move entry)
+}
+
+pub fn BrowserModel.open_window(
+    mut m: BrowserModel,
+    kind: WindowKind,
+    initial_url: str,
+    now_ms: u64,
+) -> (u64, Vec<BrowserEffect>) {
+    let win_id = m.next_window_id
+    m.next_window_id += 1u64
+    let tab_id = m.next_tab_id
+    m.next_tab_id += 1u64
+
+    let trimmed = initial_url.trim()
+    let target_url = if trimmed.is_empty() { NEWTAB_URL } else { trimmed }
+    let internal = is_internal_url(target_url)
+    let is_private = kind == WindowKind.Private
+
+    let tab = TabState {
+        id: tab_id,
+        url: target_url.clone(),
+        title: if internal { "New Tab" } else { target_url.clone() },
+        loading: !internal,
+        last_active_ms: now_ms,
+        webview_alive: !internal,
+    }
+
+    let tabs: Vec<TabState> = []
+    tabs.push(move tab)
+
+    let win = BrowserWindow {
+        id: win_id,
+        kind: kind,
+        tabs: move tabs,
+        active_tab_id: tab_id,
+        sidebar_open: false,
+        sidebar_tab: SidebarTab.Bookmarks,
+        drawer: DrawerKind.None,
+        closed_tabs: [],
+    }
+    m.windows.push(move win)
+
+    let effects: Vec<BrowserEffect> = []
+    effects.push(BrowserEffect.OpenOsWindow { window_id: win_id, is_private: is_private })
+    if !internal {
+        effects.push(BrowserEffect.CreateWebView {
+            window_id: win_id,
+            tab_id: tab_id,
+            in_private: is_private,
+            url: target_url,
+        })
+    }
+    if !is_private {
+        effects.push(BrowserEffect.PersistSession)
+    }
+    (win_id, effects)
+}
+
+pub fn BrowserModel.close_window(mut m: BrowserModel, window_id: u64) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let effects: Vec<BrowserEffect> = []
+    let is_private = m.windows[wi].kind == WindowKind.Private
+
+    for ti in 0u64..m.windows[wi].tabs.len() {
+        if m.windows[wi].tabs[ti].webview_alive {
+            effects.push(BrowserEffect.DestroyWebView { tab_id: m.windows[wi].tabs[ti].id })
+        }
+    }
+    effects.push(BrowserEffect.CloseOsWindow { window_id: window_id })
+    remove_window_at(mut m.windows, wi)
+    if !is_private {
+        effects.push(BrowserEffect.PersistSession)
+    }
+    effects
+}
+
+pub fn BrowserModel.new_tab(
+    mut m: BrowserModel,
+    window_id: u64,
+    url: str,
+    activate: bool,
+    now_ms: u64,
+) -> (u64, Vec<BrowserEffect>) {
+    let .Some(wi) = find_window_idx(m, window_id) else { return (0u64, []) }
+    let tab_id = m.next_tab_id
+    m.next_tab_id += 1u64
+
+    let trimmed = url.trim()
+    let target_url = if trimmed.is_empty() { NEWTAB_URL } else { trimmed }
+    let internal = is_internal_url(target_url)
+    let is_private = m.windows[wi].kind == WindowKind.Private
+
+    if activate {
+        let prev_id = m.windows[wi].active_tab_id
+        if find_tab_idx(m.windows[wi].tabs.view_of(), prev_id) is .Some(prev_ti) {
+            m.windows[wi].tabs[prev_ti].last_active_ms = now_ms
+        }
+    }
+
+    let tab = TabState {
+        id: tab_id,
+        url: target_url.clone(),
+        title: if internal { "New Tab" } else { target_url.clone() },
+        loading: !internal,
+        last_active_ms: now_ms,
+        webview_alive: !internal,
+    }
+    m.windows[wi].tabs.push(move tab)
+    if activate {
+        m.windows[wi].active_tab_id = tab_id
+    }
+
+    let effects: Vec<BrowserEffect> = []
+    if !internal {
+        effects.push(BrowserEffect.CreateWebView {
+            window_id: window_id,
+            tab_id: tab_id,
+            in_private: is_private,
+            url: target_url,
+        })
+    }
+    if !is_private {
+        effects.push(BrowserEffect.PersistSession)
+    }
+    (tab_id, effects)
+}
+
+pub fn BrowserModel.close_tab(
+    mut m: BrowserModel,
+    window_id: u64,
+    tab_id: u64,
+    now_ms: u64,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let .Some(ti) = find_tab_idx(m.windows[wi].tabs.view_of(), tab_id) else { return [] }
+
+    let effects: Vec<BrowserEffect> = []
+    let is_private = m.windows[wi].kind == WindowKind.Private
+    let was_active = m.windows[wi].active_tab_id == tab_id
+
+    if !is_private && !is_internal_url(m.windows[wi].tabs[ti].url) {
+        let closed = ClosedTab {
+            url: m.windows[wi].tabs[ti].url.clone(),
+            title: m.windows[wi].tabs[ti].title.clone(),
+            pinned: m.windows[wi].tabs[ti].pinned,
+            index: ti,
+        }
+        push_closed_tab(mut m.windows[wi].closed_tabs, move closed)
+    }
+
+    if m.windows[wi].tabs[ti].webview_alive {
+        effects.push(BrowserEffect.DestroyWebView { tab_id: tab_id })
+    }
+    remove_tab_at(mut m.windows[wi].tabs, ti)
+
+    if m.windows[wi].tabs.is_empty() {
+        effects.push(BrowserEffect.CloseOsWindow { window_id: window_id })
+        remove_window_at(mut m.windows, wi)
+        if !is_private {
+            effects.push(BrowserEffect.PersistSession)
+        }
+        return effects
+    }
+
+    prune_empty_tab_groups(mut m.windows[wi])
+
+    if was_active {
+        let next_idx = if ti < m.windows[wi].tabs.len() { ti } else { m.windows[wi].tabs.len() - 1u64 }
+        let next_id = m.windows[wi].tabs[next_idx].id
+        m.windows[wi].active_tab_id = next_id
+        m.windows[wi].tabs[next_idx].last_active_ms = now_ms
+        if m.windows[wi].tabs[next_idx].hibernated {
+            m.windows[wi].tabs[next_idx].hibernated = false
+            let wake_url = m.windows[wi].tabs[next_idx].url.clone()
+            if !is_internal_url(wake_url) {
+                m.windows[wi].tabs[next_idx].webview_alive = true
+                m.windows[wi].tabs[next_idx].loading = true
+                effects.push(BrowserEffect.CreateWebView {
+                    window_id: window_id,
+                    tab_id: next_id,
+                    in_private: is_private,
+                    url: wake_url,
+                })
+                if m.windows[wi].tabs[next_idx].muted {
+                    effects.push(BrowserEffect.SetTabMuted { tab_id: next_id, muted: true })
+                }
+                if m.windows[wi].tabs[next_idx].zoom_pct != 100u32 {
+                    effects.push(BrowserEffect.SetTabZoom {
+                        tab_id: next_id,
+                        zoom_pct: m.windows[wi].tabs[next_idx].zoom_pct,
+                    })
+                }
+            }
+        }
+    }
+
+    if !is_private {
+        effects.push(BrowserEffect.PersistSession)
+    }
+    effects
+}
+
+pub fn BrowserModel.reopen_closed_tab(
+    mut m: BrowserModel,
+    window_id: u64,
+    now_ms: u64,
+) -> (u64, Vec<BrowserEffect>) {
+    let .Some(wi) = find_window_idx(m, window_id) else { return (0u64, []) }
+    if m.windows[wi].kind == WindowKind.Private || m.windows[wi].closed_tabs.is_empty() {
+        return (0u64, [])
+    }
+    let entry = m.windows[wi].closed_tabs.pop() catch {
+        std.NotFound { .. } => return (0u64, [])
+    }
+
+    let prev_id = m.windows[wi].active_tab_id
+    if find_tab_idx(m.windows[wi].tabs.view_of(), prev_id) is .Some(prev_ti) {
+        m.windows[wi].tabs[prev_ti].last_active_ms = now_ms
+    }
+
+    let tab_id = m.next_tab_id
+    m.next_tab_id += 1u64
+    let internal = is_internal_url(entry.url)
+    let tab = TabState {
+        id: tab_id,
+        url: entry.url.clone(),
+        title: if entry.title.is_empty() { entry.url.clone() } else { entry.title.clone() },
+        pinned: entry.pinned,
+        loading: !internal,
+        last_active_ms: now_ms,
+        webview_alive: !internal,
+    }
+    insert_tab_at(mut m.windows[wi].tabs, entry.index, move tab)
+    m.windows[wi].active_tab_id = tab_id
+
+    let effects: Vec<BrowserEffect> = []
+    if !internal {
+        effects.push(BrowserEffect.CreateWebView {
+            window_id: window_id,
+            tab_id: tab_id,
+            in_private: false,
+            url: entry.url,
+        })
+    }
+    effects.push(BrowserEffect.PersistSession)
+    (tab_id, effects)
+}
+
+pub fn BrowserModel.activate_tab(
+    mut m: BrowserModel,
+    window_id: u64,
+    tab_id: u64,
+    now_ms: u64,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let .Some(ti) = find_tab_idx(m.windows[wi].tabs.view_of(), tab_id) else { return [] }
+
+    let effects: Vec<BrowserEffect> = []
+    let is_private = m.windows[wi].kind == WindowKind.Private
+    let prev_id = m.windows[wi].active_tab_id
+    if prev_id != tab_id {
+        if find_tab_idx(m.windows[wi].tabs.view_of(), prev_id) is .Some(prev_ti) {
+            m.windows[wi].tabs[prev_ti].last_active_ms = now_ms
+        }
+    }
+
+    m.windows[wi].active_tab_id = tab_id
+    m.windows[wi].tabs[ti].last_active_ms = now_ms
+
+    if m.windows[wi].tabs[ti].hibernated {
+        m.windows[wi].tabs[ti].hibernated = false
+        let wake_url = m.windows[wi].tabs[ti].url.clone()
+        if !is_internal_url(wake_url) {
+            m.windows[wi].tabs[ti].webview_alive = true
+            m.windows[wi].tabs[ti].loading = true
+            effects.push(BrowserEffect.CreateWebView {
+                window_id: window_id,
+                tab_id: tab_id,
+                in_private: is_private,
+                url: wake_url,
+            })
+            if m.windows[wi].tabs[ti].muted {
+                effects.push(BrowserEffect.SetTabMuted { tab_id: tab_id, muted: true })
+            }
+            if m.windows[wi].tabs[ti].zoom_pct != 100u32 {
+                effects.push(BrowserEffect.SetTabZoom {
+                    tab_id: tab_id,
+                    zoom_pct: m.windows[wi].tabs[ti].zoom_pct,
+                })
+            }
+        }
+    }
+
+    if !is_private {
+        effects.push(BrowserEffect.PersistSession)
+    }
+    effects
+}
+
+pub fn BrowserModel.toggle_pin_tab(
+    mut m: BrowserModel,
+    window_id: u64,
+    tab_id: u64,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let .Some(ti) = find_tab_idx(m.windows[wi].tabs.view_of(), tab_id) else { return [] }
+
+    let tab = m.windows[wi].tabs[ti].clone()
+    tab.pinned = !tab.pinned
+    remove_tab_at(mut m.windows[wi].tabs, ti)
+
+    let target_idx: u64 = 0u64
+    for i in 0u64..m.windows[wi].tabs.len() {
+        if m.windows[wi].tabs[i].pinned {
+            target_idx += 1u64
+        }
+    }
+    insert_tab_at(mut m.windows[wi].tabs, target_idx, move tab)
+
+    if m.windows[wi].kind == WindowKind.Normal {
+        [BrowserEffect.PersistSession]
+    } else {
+        []
+    }
+}
+
+pub fn BrowserModel.toggle_mute_tab(
+    mut m: BrowserModel,
+    window_id: u64,
+    tab_id: u64,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let .Some(ti) = find_tab_idx(m.windows[wi].tabs.view_of(), tab_id) else { return [] }
+
+    let next_muted = !m.windows[wi].tabs[ti].muted
+    m.windows[wi].tabs[ti].muted = next_muted
+    let effects: Vec<BrowserEffect> = []
+    if m.windows[wi].tabs[ti].webview_alive {
+        effects.push(BrowserEffect.SetTabMuted { tab_id: tab_id, muted: next_muted })
+    }
+    if m.windows[wi].kind == WindowKind.Normal {
+        effects.push(BrowserEffect.PersistSession)
+    }
+    effects
+}
+
+pub fn BrowserModel.on_muted_changed(mut m: BrowserModel, tab_id: u64, muted: bool) {
+    let .Some((wi, ti)) = find_tab_location(m, tab_id) else { return }
+    m.windows[wi].tabs[ti].muted = muted
+}
+
+pub fn BrowserModel.adjust_tab_zoom(
+    mut m: BrowserModel,
+    window_id: u64,
+    delta: i32,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let active_id = m.windows[wi].active_tab_id
+    let .Some(ti) = find_tab_idx(m.windows[wi].tabs.view_of(), active_id) else { return [] }
+    if is_internal_url(m.windows[wi].tabs[ti].url) { return [] }
+
+    let next = step_zoom_pct(m.windows[wi].tabs[ti].zoom_pct, delta)
+    m.windows[wi].tabs[ti].zoom_pct = next
+    let effects: Vec<BrowserEffect> = []
+    if m.windows[wi].tabs[ti].webview_alive {
+        effects.push(BrowserEffect.SetTabZoom { tab_id: active_id, zoom_pct: next })
+    }
+    if m.windows[wi].kind == WindowKind.Normal {
+        effects.push(BrowserEffect.PersistSession)
+    }
+    effects
+}
+
+pub fn BrowserModel.reset_tab_zoom(
+    mut m: BrowserModel,
+    window_id: u64,
+) -> Vec<BrowserEffect> {
+    m.adjust_tab_zoom(window_id, 0i32)
+}
+
+pub fn BrowserModel.set_sidebar_tab(
+    mut m: BrowserModel,
+    window_id: u64,
+    tab: SidebarTab,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    m.windows[wi].sidebar_tab = tab
+    m.windows[wi].sidebar_open = true
+    [BrowserEffect.PersistPrefs]
+}
+
+pub fn BrowserModel.on_zoom_changed(mut m: BrowserModel, tab_id: u64, zoom_pct: u32) {
+    let .Some((wi, ti)) = find_tab_location(m, tab_id) else { return }
+    m.windows[wi].tabs[ti].zoom_pct = clamp_zoom_pct(zoom_pct)
+}
+
+pub fn BrowserModel.toggle_bookmarks_bar(mut m: BrowserModel) -> Vec<BrowserEffect> {
+    m.bookmarks_bar_open = !m.bookmarks_bar_open
+    [BrowserEffect.PersistPrefs]
+}
+
+pub fn BrowserModel.sleep_tab_manual(
+    mut m: BrowserModel,
+    window_id: u64,
+    tab_id: u64,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let .Some(ti) = find_tab_idx(m.windows[wi].tabs.view_of(), tab_id) else { return [] }
+
+    if m.windows[wi].active_tab_id == tab_id ||
+        m.windows[wi].tabs[ti].hibernated ||
+        is_internal_url(m.windows[wi].tabs[ti].url)
+    {
+        return []
+    }
+
+    m.windows[wi].tabs[ti].hibernated = true
+    m.windows[wi].tabs[ti].loading = false
+    let effects: Vec<BrowserEffect> = []
+    if m.windows[wi].tabs[ti].webview_alive {
+        m.windows[wi].tabs[ti].webview_alive = false
+        effects.push(BrowserEffect.DestroyWebView { tab_id: tab_id })
+    }
+    effects
+}
+
+pub fn BrowserModel.tick_hibernation(mut m: BrowserModel, now_ms: u64) -> Vec<BrowserEffect> {
+    let effects: Vec<BrowserEffect> = []
+    for wi in 0u64..m.windows.len() {
+        let candidates = collect_hibernation_candidates(
+            m.windows[wi].tabs.view_of(),
+            m.windows[wi].active_tab_id,
+            now_ms,
+            m.hibernation,
+        )
+        for ci in 0u64..candidates.len() {
+            let cid = candidates[ci]
+            if find_tab_idx(m.windows[wi].tabs.view_of(), cid) is .Some(ti) {
+                m.windows[wi].tabs[ti].hibernated = true
+                m.windows[wi].tabs[ti].webview_alive = false
+                m.windows[wi].tabs[ti].loading = false
+                effects.push(BrowserEffect.DestroyWebView { tab_id: cid })
+            }
+        }
+    }
+    effects
+}
+
+pub fn BrowserModel.submit_omnibox(
+    mut m: BrowserModel,
+    window_id: u64,
+    input: str,
+    now_ms: u64,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let active_id = m.windows[wi].active_tab_id
+    let .Some(ti) = find_tab_idx(m.windows[wi].tabs.view_of(), active_id) else { return [] }
+
+    let is_private = m.windows[wi].kind == WindowKind.Private
+    let effects: Vec<BrowserEffect> = []
+    let res = resolve_omnibox(input, m.search_engine)
+
+    match res {
+        OmniboxResolution.Internal { url } => {
+            m.windows[wi].tabs[ti].url = url
+            m.windows[wi].tabs[ti].title = "New Tab"
+            m.windows[wi].tabs[ti].loading = false
+            m.windows[wi].tabs[ti].hibernated = false
+            m.windows[wi].tabs[ti].last_active_ms = now_ms
+            m.windows[wi].tabs[ti].blocked_count = 0u64
+            m.windows[wi].tabs[ti].blocked_hosts.clear()
+            m.windows[wi].tabs[ti].blocked_entries.clear()
+            if m.windows[wi].tabs[ti].webview_alive {
+                m.windows[wi].tabs[ti].webview_alive = false
+                effects.push(BrowserEffect.DestroyWebView { tab_id: active_id })
+            }
+        }
+        OmniboxResolution.Navigate { url } => {
+            m.windows[wi].tabs[ti].url = url.clone()
+            m.windows[wi].tabs[ti].loading = true
+            m.windows[wi].tabs[ti].hibernated = false
+            m.windows[wi].tabs[ti].last_active_ms = now_ms
+            m.windows[wi].tabs[ti].blocked_count = 0u64
+            m.windows[wi].tabs[ti].blocked_hosts.clear()
+            m.windows[wi].tabs[ti].blocked_entries.clear()
+            if m.windows[wi].tabs[ti].webview_alive {
+                effects.push(BrowserEffect.NavigateWebView { tab_id: active_id, url: url })
+            } else {
+                m.windows[wi].tabs[ti].webview_alive = true
+                effects.push(BrowserEffect.CreateWebView {
+                    window_id: window_id,
+                    tab_id: active_id,
+                    in_private: is_private,
+                    url: url,
+                })
+            }
+        }
+        OmniboxResolution.Search { engine: _, query: _, url } => {
+            m.windows[wi].tabs[ti].url = url.clone()
+            m.windows[wi].tabs[ti].loading = true
+            m.windows[wi].tabs[ti].hibernated = false
+            m.windows[wi].tabs[ti].last_active_ms = now_ms
+            m.windows[wi].tabs[ti].blocked_count = 0u64
+            m.windows[wi].tabs[ti].blocked_hosts.clear()
+            m.windows[wi].tabs[ti].blocked_entries.clear()
+            if m.windows[wi].tabs[ti].webview_alive {
+                effects.push(BrowserEffect.NavigateWebView { tab_id: active_id, url: url })
+            } else {
+                m.windows[wi].tabs[ti].webview_alive = true
+                effects.push(BrowserEffect.CreateWebView {
+                    window_id: window_id,
+                    tab_id: active_id,
+                    in_private: is_private,
+                    url: url,
+                })
+            }
+        }
+    }
+
+    if !is_private {
+        effects.push(BrowserEffect.PersistSession)
+    }
+    effects
+}
+
+pub fn BrowserModel.on_nav_completed(
+    mut m: BrowserModel,
+    tab_id: u64,
+    url: str,
+    ok: bool,
+    now_ms: i64,
+) -> Vec<BrowserEffect> {
+    let .Some((wi, ti)) = find_tab_location(m, tab_id) else { return [] }
+    m.windows[wi].tabs[ti].loading = false
+    if !url.is_empty() {
+        m.windows[wi].tabs[ti].url = url.clone()
+    }
+    let final_url = m.windows[wi].tabs[ti].url.clone()
+    let title = m.windows[wi].tabs[ti].title.clone()
+    let is_normal = m.windows[wi].kind == WindowKind.Normal
+
+    let effects: Vec<BrowserEffect> = []
+    if ok && is_normal && !is_internal_url(final_url) && !final_url.is_empty() {
+        effects.push(BrowserEffect.PersistVisit {
+            url: final_url,
+            title: title,
+            now_ms: now_ms,
+        })
+    }
+    if is_normal {
+        effects.push(BrowserEffect.PersistSession)
+    }
+    effects
+}
+
+pub fn BrowserModel.on_title_changed(mut m: BrowserModel, tab_id: u64, title: str) {
+    let .Some((wi, ti)) = find_tab_location(m, tab_id) else { return }
+    m.windows[wi].tabs[ti].title = title.clone()
+}
+
+pub fn BrowserModel.on_source_changed(mut m: BrowserModel, tab_id: u64, url: str) {
+    let .Some((wi, ti)) = find_tab_location(m, tab_id) else { return }
+    let prev_host = std.text.ascii_lower_str(extract_url_host(m.windows[wi].tabs[ti].url))
+    let next_host = std.text.ascii_lower_str(extract_url_host(url))
+    let internal = is_internal_url(url)
+    if internal || prev_host != next_host {
+        m.windows[wi].tabs[ti].blocked_count = 0u64
+        m.windows[wi].tabs[ti].blocked_hosts.clear()
+        m.windows[wi].tabs[ti].blocked_entries.clear()
+    }
+    if internal {
+        m.windows[wi].tabs[ti].audible = false
+        m.windows[wi].tabs[ti].muted = false
+    }
+    m.windows[wi].tabs[ti].url = url.clone()
+}
+
+pub fn BrowserModel.on_history_changed(
+    mut m: BrowserModel,
+    tab_id: u64,
+    can_back: bool,
+    can_fwd: bool,
+) {
+    let .Some((wi, ti)) = find_tab_location(m, tab_id) else { return }
+    m.windows[wi].tabs[ti].can_go_back = can_back
+    m.windows[wi].tabs[ti].can_go_forward = can_fwd
+}
+
+pub fn BrowserModel.on_audio_changed(mut m: BrowserModel, tab_id: u64, playing: bool) {
+    let .Some((wi, ti)) = find_tab_location(m, tab_id) else { return }
+    m.windows[wi].tabs[ti].audible = playing
+}
+
+pub fn BrowserModel.on_resource_blocked(mut m: BrowserModel, tab_id: u64, host: str) {
+    let .Some((wi, ti)) = find_tab_location(m, tab_id) else { return }
+    m.windows[wi].tabs[ti].blocked_count += 1u64
+    m.total_blocked += 1u64
+    if !host.is_empty() {
+        if !m.windows[wi].tabs[ti].blocked_hosts.contains(host) {
+            m.windows[wi].tabs[ti].blocked_hosts.push(host.clone())
+        }
+        let found = false
+        for i in 0u64..m.windows[wi].tabs[ti].blocked_entries.len() {
+            if m.windows[wi].tabs[ti].blocked_entries[i].host == host {
+                m.windows[wi].tabs[ti].blocked_entries[i].count += 1u64
+                found = true
+                break
+            }
+        }
+        if !found {
+            m.windows[wi].tabs[ti].blocked_entries.push(BlockedDomainEntry {
+                host: host.clone(),
+                count: 1u64,
+            })
+        }
+    }
+}
+
+pub fn BrowserModel.set_theme(mut m: BrowserModel, theme: ThemeId) -> Vec<BrowserEffect> {
+    m.theme = theme
+    [
+        BrowserEffect.SyncWindowTheme { theme: theme },
+        BrowserEffect.PersistPrefs,
+    ]
+}
+
+pub fn BrowserModel.set_app_icon(mut m: BrowserModel, icon: AppIconId) -> Vec<BrowserEffect> {
+    m.app_icon = icon
+    [
+        BrowserEffect.SyncWindowIcon { icon: icon },
+        BrowserEffect.PersistPrefs,
+    ]
+}
+
+pub fn BrowserModel.set_ui_icon_style(
+    mut m: BrowserModel,
+    style: UiIconStyle,
+) -> Vec<BrowserEffect> {
+    m.ui_icon_style = style
+    [BrowserEffect.PersistPrefs]
+}
+
+pub fn BrowserModel.set_search_engine(
+    mut m: BrowserModel,
+    engine: SearchEngine,
+) -> Vec<BrowserEffect> {
+    m.search_engine = engine
+    [BrowserEffect.PersistPrefs]
+}
+
+pub fn BrowserModel.set_hibernation_minutes(mut m: BrowserModel, mins: u64) -> Vec<BrowserEffect> {
+    m.hibernation = HibernationConfig { timeout_ms: mins * 60_000u64 }
+    [BrowserEffect.PersistPrefs]
+}
+
+pub fn BrowserModel.shield_level_for_host(m: BrowserModel, host: str) -> shields.ShieldLevel {
+    m.site_shields.lookup(host) ?? shields.ShieldLevel.Standard
+}
+
+pub fn BrowserModel.domain_override_for(m: BrowserModel, host: str) -> str {
+    m.domain_overrides.lookup(host) ?? "default"
+}
+
+pub fn BrowserModel.set_domain_override(
+    mut m: BrowserModel,
+    host: str,
+    action: str,
+) -> Vec<BrowserEffect> {
+    if host.is_empty() { return [] }
+    let norm = if action == "allow" {
+        "allow"
+    } else if action == "block" {
+        "block"
+    } else {
+        "default"
+    }
+    if norm == "default" {
+        let _ = m.domain_overrides.remove(host)
+    } else {
+        m.domain_overrides.insert(host.clone(), norm.clone())
+    }
+    [
+        BrowserEffect.SyncDomainOverride { host: host.clone(), action: norm.clone() },
+        BrowserEffect.PersistDomainOverride { host: host.clone(), action: norm },
+    ]
+}
+
+pub fn BrowserModel.set_site_shield(
+    mut m: BrowserModel,
+    host: str,
+    level: shields.ShieldLevel,
+) -> Vec<BrowserEffect> {
+    m.site_shields.insert(host.clone(), level)
+    let effects: Vec<BrowserEffect> = []
+    effects.push(BrowserEffect.PersistSiteShield { host: host.clone(), level: level })
+
+    for wi in 0u64..m.windows.len() {
+        for ti in 0u64..m.windows[wi].tabs.len() {
+            let tab = m.windows[wi].tabs[ti]
+            if tab.webview_alive && extract_url_host(tab.url) == host {
+                effects.push(BrowserEffect.SyncTabShields {
+                    tab_id: tab.id,
+                    host: host.clone(),
+                    level: level,
+                })
+            }
+        }
+    }
+    effects
+}
+
+pub fn BrowserModel.cycle_tab(
+    mut m: BrowserModel,
+    window_id: u64,
+    delta: i32,
+    now_ms: u64,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let count = m.windows[wi].tabs.len()
+    if count <= 1u64 { return [] }
+
+    let .Some(cur) = find_tab_idx(m.windows[wi].tabs.view_of(), m.windows[wi].active_tab_id) else {
+        return []
+    }
+    let n = count.to_i64()
+    let step = delta.to_i64() % n
+    let next_idx = ((cur.to_i64() + step + n) % n).to_u64()
+    let next_id = m.windows[wi].tabs[next_idx].id
+    m.activate_tab(window_id, next_id, now_ms)
+}
+
+pub fn BrowserModel.set_vertical_tabs(mut m: BrowserModel, enabled: bool) -> Vec<BrowserEffect> {
+    m.vertical_tabs = enabled
+    [BrowserEffect.PersistPrefs]
+}
+
+pub fn BrowserModel.move_tab(
+    mut m: BrowserModel,
+    window_id: u64,
+    tab_id: u64,
+    delta: i64,
+) -> Vec<BrowserEffect> {
+    if delta == 0i64 { return [] }
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let .Some(idx) = find_tab_idx(m.windows[wi].tabs.view_of(), tab_id) else { return [] }
+    let len = m.windows[wi].tabs.len()
+    let target = if delta < 0i64 {
+        if idx == 0u64 { return [] }
+        idx - 1u64
+    } else {
+        if idx + 1u64 >= len { return [] }
+        idx + 1u64
+    }
+    if m.windows[wi].tabs[idx].pinned != m.windows[wi].tabs[target].pinned {
+        return []
+    }
+    let a = m.windows[wi].tabs[idx].clone()
+    let b = m.windows[wi].tabs[target].clone()
+    m.windows[wi].tabs[idx] = b
+    m.windows[wi].tabs[target] = a
+    if m.windows[wi].kind == WindowKind.Normal {
+        [BrowserEffect.PersistSession]
+    } else {
+        []
+    }
+}
+
+pub fn BrowserModel.create_tab_group(
+    mut m: BrowserModel,
+    window_id: u64,
+    tab_id: u64,
+    title: str,
+    color: str,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let .Some(ti) = find_tab_idx(m.windows[wi].tabs.view_of(), tab_id) else { return [] }
+    let gid = m.windows[wi].next_group_id
+    m.windows[wi].next_group_id += 1u64
+
+    let trimmed_title = title.trim()
+    let final_title = if trimmed_title.is_empty() { "Grupo ${gid}" } else { trimmed_title }
+    let trimmed_color = color.trim()
+    let final_color = if trimmed_color.is_empty() { default_group_color(gid) } else { trimmed_color }
+
+    m.windows[wi].tab_groups.push(TabGroup {
+        id: gid,
+        title: final_title,
+        color: final_color,
+        collapsed: false,
+    })
+    m.windows[wi].tabs[ti].group_id = gid
+    prune_empty_tab_groups(mut m.windows[wi])
+    if m.windows[wi].kind == WindowKind.Normal {
+        [BrowserEffect.PersistSession]
+    } else {
+        []
+    }
+}
+
+pub fn BrowserModel.assign_tab_group(
+    mut m: BrowserModel,
+    window_id: u64,
+    tab_id: u64,
+    group_id: u64,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let .Some(ti) = find_tab_idx(m.windows[wi].tabs.view_of(), tab_id) else { return [] }
+    if group_id != 0u64 {
+        if find_group_idx(m.windows[wi].tab_groups.view_of(), group_id) is .None {
+            return []
+        }
+    }
+    m.windows[wi].tabs[ti].group_id = group_id
+    prune_empty_tab_groups(mut m.windows[wi])
+    if m.windows[wi].kind == WindowKind.Normal {
+        [BrowserEffect.PersistSession]
+    } else {
+        []
+    }
+}
+
+pub fn BrowserModel.cycle_tab_group(
+    mut m: BrowserModel,
+    window_id: u64,
+    tab_id: u64,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let .Some(ti) = find_tab_idx(m.windows[wi].tabs.view_of(), tab_id) else { return [] }
+    if m.windows[wi].tab_groups.is_empty() {
+        return m.create_tab_group(window_id, tab_id, "", "")
+    }
+    let cur_gid = m.windows[wi].tabs[ti].group_id
+    if cur_gid == 0u64 {
+        let first_gid = m.windows[wi].tab_groups[0u64].id
+        return m.assign_tab_group(window_id, tab_id, first_gid)
+    }
+    match find_group_idx(m.windows[wi].tab_groups.view_of(), cur_gid) {
+        .Some(gi) => {
+            if gi + 1u64 < m.windows[wi].tab_groups.len() {
+                let next_gid = m.windows[wi].tab_groups[gi + 1u64].id
+                m.assign_tab_group(window_id, tab_id, next_gid)
+            } else {
+                m.assign_tab_group(window_id, tab_id, 0u64)
+            }
+        }
+        .None => {
+            let first_gid = m.windows[wi].tab_groups[0u64].id
+            m.assign_tab_group(window_id, tab_id, first_gid)
+        }
+    }
+}
+
+pub fn BrowserModel.toggle_group_collapsed(
+    mut m: BrowserModel,
+    window_id: u64,
+    group_id: u64,
+) {
+    let .Some(wi) = find_window_idx(m, window_id) else { return }
+    let .Some(gi) = find_group_idx(m.windows[wi].tab_groups.view_of(), group_id) else { return }
+    m.windows[wi].tab_groups[gi].collapsed = !m.windows[wi].tab_groups[gi].collapsed
+}
+
+pub fn BrowserModel.cycle_group_color(
+    mut m: BrowserModel,
+    window_id: u64,
+    group_id: u64,
+) {
+    let .Some(wi) = find_window_idx(m, window_id) else { return }
+    let .Some(gi) = find_group_idx(m.windows[wi].tab_groups.view_of(), group_id) else { return }
+    m.windows[wi].tab_groups[gi].color = next_group_color(m.windows[wi].tab_groups[gi].color)
+}
+
+pub fn BrowserModel.ungroup_tab_group(
+    mut m: BrowserModel,
+    window_id: u64,
+    group_id: u64,
+) -> Vec<BrowserEffect> {
+    let .Some(wi) = find_window_idx(m, window_id) else { return [] }
+    let .Some(_) = find_group_idx(m.windows[wi].tab_groups.view_of(), group_id) else { return [] }
+    for ti in 0u64..m.windows[wi].tabs.len() {
+        if m.windows[wi].tabs[ti].group_id == group_id {
+            m.windows[wi].tabs[ti].group_id = 0u64
+        }
+    }
+    prune_empty_tab_groups(mut m.windows[wi])
+    if m.windows[wi].kind == WindowKind.Normal {
+        [BrowserEffect.PersistSession]
+    } else {
+        []
+    }
+}

@@ -1,0 +1,336 @@
+namespace app
+
+pub const WV_EV_NONE: u32 = 0u32
+pub const WV_EV_ENV_READY: u32 = 1u32
+pub const WV_EV_TAB_READY: u32 = 2u32
+pub const WV_EV_NAV_START: u32 = 3u32
+pub const WV_EV_NAV_DONE: u32 = 4u32
+pub const WV_EV_SOURCE_CHANGED: u32 = 5u32
+pub const WV_EV_TITLE_CHANGED: u32 = 6u32
+pub const WV_EV_HISTORY_CHANGED: u32 = 7u32
+pub const WV_EV_AUDIO_CHANGED: u32 = 8u32
+pub const WV_EV_NEW_WINDOW: u32 = 9u32
+pub const WV_EV_ACCELERATOR: u32 = 10u32
+pub const WV_EV_BLOCKED: u32 = 11u32
+pub const WV_EV_ERROR: u32 = 12u32
+pub const WV_EV_FAVICON_CHANGED: u32 = 13u32
+pub const WV_EV_OPEN_EXTERNAL_URL: u32 = 14u32
+pub const WV_EV_MUTED_CHANGED: u32 = 15u32
+pub const WV_EV_ZOOM_CHANGED: u32 = 16u32
+pub const WV_EV_DOWNLOAD_STARTED: u32 = 17u32
+pub const WV_EV_DOWNLOAD_PROGRESS: u32 = 18u32
+pub const WV_EV_DOWNLOAD_STATE: u32 = 19u32
+pub const WV_EV_SHIELDS_LISTS_UPDATED: u32 = 20u32
+
+pub const WV_PROTO_HTTP: u32 = 1u32
+pub const WV_PROTO_HTTPS: u32 = 2u32
+pub const WV_PROTO_HTML: u32 = 4u32
+
+pub const WV_DEF_REG_APP: u32 = 1u32
+pub const WV_DEF_REG_HTTP: u32 = 2u32
+pub const WV_DEF_REG_HTTPS: u32 = 4u32
+pub const WV_DEF_REG_HTML: u32 = 8u32
+pub const WV_DEF_IS_DEF_HTTP: u32 = 16u32
+pub const WV_DEF_IS_DEF_HTTPS: u32 = 32u32
+pub const WV_DEF_IS_DEF_HTML: u32 = 64u32
+
+pub const WV_ACCEL_NEW_TAB: i64 = 1i64
+pub const WV_ACCEL_CLOSE_TAB: i64 = 2i64
+pub const WV_ACCEL_FOCUS_OMNIBOX: i64 = 3i64
+pub const WV_ACCEL_RELOAD: i64 = 4i64
+pub const WV_ACCEL_NEW_PRIVATE: i64 = 5i64
+pub const WV_ACCEL_TOGGLE_SIDEBAR: i64 = 6i64
+pub const WV_ACCEL_BOOKMARK: i64 = 7i64
+pub const WV_ACCEL_NEXT_TAB: i64 = 8i64
+pub const WV_ACCEL_PREV_TAB: i64 = 9i64
+pub const WV_ACCEL_BACK: i64 = 10i64
+pub const WV_ACCEL_FORWARD: i64 = 11i64
+pub const WV_ACCEL_DEVTOOLS: i64 = 12i64
+pub const WV_ACCEL_REOPEN_TAB: i64 = 13i64
+pub const WV_ACCEL_FIND: i64 = 14i64
+pub const WV_ACCEL_ZOOM_IN: i64 = 15i64
+pub const WV_ACCEL_ZOOM_OUT: i64 = 16i64
+pub const WV_ACCEL_ZOOM_RESET: i64 = 17i64
+pub const WV_ACCEL_TOGGLE_MUTE: i64 = 18i64
+pub const WV_ACCEL_TOGGLE_BOOKMARKS_BAR: i64 = 19i64
+pub const WV_ACCEL_TOGGLE_DOWNLOADS: i64 = 20i64
+pub const WV_ACCEL_NEW_WINDOW: i64 = 21i64
+pub const WV_ACCEL_PRINT: i64 = 22i64
+pub const WV_ACCEL_ESCAPE: i64 = 23i64
+
+pub const UI_ICON_BACK: u32 = 0u32
+pub const UI_ICON_FORWARD: u32 = 1u32
+pub const UI_ICON_RELOAD: u32 = 2u32
+pub const UI_ICON_STOP: u32 = 3u32
+pub const UI_ICON_SIDEBAR: u32 = 4u32
+pub const UI_ICON_STAR_OFF: u32 = 5u32
+pub const UI_ICON_STAR_ON: u32 = 6u32
+pub const UI_ICON_DOWNLOAD: u32 = 7u32
+pub const UI_ICON_MENU: u32 = 8u32
+pub const UI_ICON_LOCK: u32 = 9u32
+pub const UI_ICON_GLOBE: u32 = 10u32
+pub const UI_ICON_SEARCH: u32 = 11u32
+pub const UI_ICON_NEW_TAB: u32 = 12u32
+pub const UI_ICON_CLOSE: u32 = 13u32
+pub const UI_ICON_AUDIO_ON: u32 = 14u32
+pub const UI_ICON_AUDIO_MUTED: u32 = 15u32
+pub const UI_ICON_PIN: u32 = 16u32
+pub const UI_ICON_SLEEP: u32 = 17u32
+pub const UI_ICON_CHEVRON_DOWN: u32 = 18u32
+pub const UI_ICON_CHEVRON_RIGHT: u32 = 19u32
+pub const UI_ICON_ARROW_UP: u32 = 20u32
+pub const UI_ICON_ARROW_DOWN: u32 = 21u32
+pub const UI_ICON_GROUP: u32 = 22u32
+pub const UI_ICON_PRIVATE: u32 = 23u32
+pub const UI_ICON_HISTORY: u32 = 24u32
+pub const UI_ICON_SETTINGS: u32 = 25u32
+pub const UI_ICON_FOLDER: u32 = 26u32
+pub const UI_ICON_ZOOM_IN: u32 = 27u32
+pub const UI_ICON_ZOOM_OUT: u32 = 28u32
+pub const UI_ICON_PRINT: u32 = 29u32
+pub const UI_ICON_DEVTOOLS: u32 = 30u32
+pub const UI_ICON_TRASH: u32 = 31u32
+pub const UI_ICON_COUNT: u32 = 32u32
+
+@repr(C, nopad) @derive(Copy)
+pub struct WvEventHeader {
+    kind: u32 = 0u32
+    text_len: u32 = 0u32
+    tab_id: u64 = 0u64
+    a: i64 = 0i64
+    b: u64 = 0u64
+}
+
+pub extern service WebViewHost {
+    fn set_shields_box_id(box_id: u64) = "wv_set_shields_box_id"
+    fn get_shields_box_id() -> u64 = "wv_get_shields_box_id"
+    fn now_unix_ms() -> u64 = "wv_now_unix_ms"
+    fn get_host_dpi(parent_host: u64) -> u32 = "wv_get_host_dpi"
+    fn set_titlebar_for_host(host: u64, height_pt: f32, flags: u32, rects: [f32]) -> u32 = "wv_set_titlebar_for_host"
+    fn focus_host(parent_host: u64) -> u32 = "wv_focus_host"
+    fn take_host_regained_focus(parent_host: u64) -> u32 = "wv_take_host_regained_focus"
+    fn set_window_icon_for_host(parent_host: u64, icon_id: u32) -> u32 = "wv_set_window_icon_for_host"
+    fn copy_app_icon_rgba(icon_id: u32, mut out_rgba: [u8]) -> u32 = "wv_copy_app_icon_rgba"
+    fn copy_app_icon_rgba_ex(icon_id: u32, slot_kind: u32, dpi: u32, mut out_rgba: [u8]) -> u32 = "wv_copy_app_icon_rgba_ex"
+    fn copy_shield_icon_rgba(level_id: u32, mut out_rgba: [u8]) -> u32 = "wv_copy_shield_icon_rgba"
+    fn copy_shield_icon_rgba_ex(level_id: u32, dpi: u32, mut out_rgba: [u8]) -> u32 = "wv_copy_shield_icon_rgba_ex"
+    fn copy_ui_icon_rgba(style_id: u32, icon_id: u32, dpi: u32, mut out_rgba: [u8]) -> u32 = "wv_copy_ui_icon_rgba"
+    fn copy_tab_favicon_rgba(tab_id: u64, mut out_rgba: [u8]) -> u32 = "wv_copy_tab_favicon_rgba"
+    fn poll_audio_states() -> u32 = "wv_poll_audio_states"
+    fn show_tooltip(parent_host: u64, anchor_x_pt: f32, anchor_y_pt: f32, anchor_w_pt: f32, anchor_h_pt: f32, title: [u8], shortcut: [u8], is_light: u32) -> u32 = "wv_show_tooltip"
+    fn hide_tooltip() = "wv_hide_tooltip"
+    fn bring_host_to_front(parent_host: u64) -> u32 = "wv_bring_host_to_front"
+    fn default_browser_status() -> u32 = "wv_default_browser_status"
+    fn default_browser_register(proto_mask: u32) -> u32 = "wv_default_browser_register"
+    fn default_browser_unregister() -> u32 = "wv_default_browser_unregister"
+    fn default_browser_open_settings() -> u32 = "wv_default_browser_open_settings"
+    fn ipc_try_forward_url(data_dir: [u8], url: [u8]) -> u32 = "wv_ipc_try_forward_url"
+    fn ipc_start_server(data_dir: [u8]) -> u32 = "wv_ipc_start_server"
+    fn ipc_stop_server() = "wv_ipc_stop_server"
+    fn init_env(user_data: [u8]) -> u32 = "wv_init_env"
+    fn is_env_ready() -> u32 = "wv_is_env_ready"
+    fn create_tab(parent_host: u64, tab_id: u64, in_private: u32, url: [u8]) -> u32 = "wv_create_tab"
+    fn navigate(tab_id: u64, url: [u8]) -> u32 = "wv_navigate"
+    fn navigate_html(tab_id: u64, html: [u8]) -> u32 = "wv_navigate_html"
+    fn reload(tab_id: u64) -> u32 = "wv_reload"
+    fn stop(tab_id: u64) -> u32 = "wv_stop"
+    fn go_back(tab_id: u64) -> u32 = "wv_go_back"
+    fn go_forward(tab_id: u64) -> u32 = "wv_go_forward"
+    fn open_devtools(tab_id: u64) -> u32 = "wv_open_devtools"
+    fn focus(tab_id: u64) -> u32 = "wv_focus"
+    fn set_tab_script(tab_id: u64, js: [u8]) -> u32 = "wv_set_tab_script"
+    fn set_bounds(tab_id: u64, x_pt: f32, y_pt: f32, w_pt: f32, h_pt: f32, visible: u32) -> u32 = "wv_set_bounds"
+    fn set_muted(tab_id: u64, muted: u32) -> u32 = "wv_set_muted"
+    fn set_zoom(tab_id: u64, zoom_pct: u32) -> u32 = "wv_set_zoom"
+    fn find_in_page(tab_id: u64, query: [u8], forward: u32) -> u32 = "wv_find_in_page"
+    fn find_clear(tab_id: u64) -> u32 = "wv_find_clear"
+    fn print_page(tab_id: u64) -> u32 = "wv_print_page"
+    fn download_cancel(native_id: u64) -> u32 = "wv_download_cancel"
+    fn open_file_path(path: [u8], reveal_in_folder: u32) -> u32 = "wv_open_file_path"
+    fn destroy_tab(tab_id: u64) -> u32 = "wv_destroy_tab"
+    fn shields_update_lists(dir: [u8]) -> u32 = "wv_shields_update_lists"
+    fn shields_update_in_progress() -> u32 = "wv_shields_update_in_progress"
+    fn poll_event(mut out_ev: WvEventHeader, mut text_buf: [u8]) -> u32 = "wv_poll_event"
+    fn shutdown() = "wv_shutdown"
+}
+
+pub struct ShieldsRuntime {
+    pub engine: shields.ShieldsEngine
+    pub site_levels: Map<str, shields.ShieldLevel>
+    pub tab_levels: Map<u64, shields.ShieldLevel>
+}
+
+pub fn shields_rt_init() -> u64 needs { WebViewHost } {
+    let rt = ShieldsRuntime {
+        engine: shields.ShieldsEngine.new_default()
+        site_levels: Map.new<str, shields.ShieldLevel>()
+        tab_levels: Map.new<u64, shields.ShieldLevel>()
+    }
+    match std.hot.try_box_new<ShieldsRuntime>(move rt) {
+        .Ok(id) => {
+            WebViewHost.set_shields_box_id(id)
+            id
+        }
+        .Err(_) => 0u64
+    }
+}
+
+pub fn shields_rt_shutdown(box_id: u64) needs { WebViewHost } {
+    WebViewHost.set_shields_box_id(0u64)
+    if box_id != 0u64 {
+        let _ = std.hot.try_box_drop<ShieldsRuntime>(box_id)
+    }
+}
+
+pub fn shields_rt_set_site(box_id: u64, host: str, level: shields.ShieldLevel) {
+    if box_id == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<ShieldsRuntime, ()>(box_id) { mut rt =>
+        rt.site_levels.insert(host.clone(), level)
+    }
+}
+
+pub fn shields_rt_set_tab(box_id: u64, tab_id: u64, level: shields.ShieldLevel) {
+    if box_id == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<ShieldsRuntime, ()>(box_id) { mut rt =>
+        rt.tab_levels.insert(tab_id, level)
+    }
+}
+
+pub fn shields_rt_remove_tab(box_id: u64, tab_id: u64) {
+    if box_id == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<ShieldsRuntime, ()>(box_id) { mut rt =>
+        let _ = rt.tab_levels.remove(tab_id)
+    }
+}
+
+pub fn load_shields_engine_from_dir(data_dir: str) -> shields.ShieldsEngine needs { std.sys.Fs } {
+    let texts: Vec<str> = [shields.default_filter_list()]
+    let easylist_path = "${data_dir}\\shields\\${shields.EASYLIST_FILE}"
+    let easyprivacy_path = "${data_dir}\\shields\\${shields.EASYPRIVACY_FILE}"
+    let el_text = std.sys.Fs.read_text(easylist_path) catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    if !el_text.is_empty() {
+        texts.push(move el_text)
+    }
+    let ep_text = std.sys.Fs.read_text(easyprivacy_path) catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    if !ep_text.is_empty() {
+        texts.push(move ep_text)
+    }
+    shields.ShieldsEngine.from_filter_texts(texts.view_of())
+}
+
+pub fn shields_rt_reload_lists(
+    box_id: u64,
+    data_dir: str,
+    overrides: [store.DomainRuleRow],
+) -> shields.FilterListStats needs { std.sys.Fs } {
+    let eng = load_shields_engine_from_dir(data_dir)
+    for i in 0..overrides.len {
+        let ov = overrides[i]
+        eng.set_domain_override(ov.host, shields.DomainOverride.from_str(ov.action))
+    }
+    let st = eng.stats()
+    if box_id == 0u64 { return st }
+    let _ = std.hot.try_with_box_mut<ShieldsRuntime, ()>(box_id) { mut rt =>
+        rt.engine = move eng
+    }
+    st
+}
+
+pub fn shields_rt_set_domain_override(box_id: u64, host: str, action: shields.DomainOverride) {
+    if box_id == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<ShieldsRuntime, ()>(box_id) { mut rt =>
+        rt.engine.set_domain_override(host, action)
+    }
+}
+
+pub fn shields_rt_stats(box_id: u64) -> shields.FilterListStats {
+    if box_id == 0u64 {
+        return shields.FilterListStats {
+            total_rules: 0u64
+            network_block_rules: 0u64
+            network_allow_rules: 0u64
+            cosmetic_rules: 0u64
+            loaded_sources: 0u64
+        }
+    }
+    let res = std.hot.try_with_box<ShieldsRuntime, shields.FilterListStats>(box_id) { rt =>
+        rt.engine.stats()
+    }
+    match res {
+        .Some(st) => st
+        .None => shields.FilterListStats {
+            total_rules: 0u64
+            network_block_rules: 0u64
+            network_allow_rules: 0u64
+            cosmetic_rules: 0u64
+            loaded_sources: 0u64
+        }
+    }
+}
+
+pub fn shields_rt_build_script(box_id: u64, level: shields.ShieldLevel, doc_host: str) -> str {
+    if box_id == 0u64 || level is shields.ShieldLevel.Off { return "" }
+    let css_res = std.hot.try_with_box<ShieldsRuntime, str>(box_id) { rt =>
+        rt.engine.cosmetic_css(level, doc_host)
+    }
+    let css: str = match move css_res {
+        .Some(c) => c
+        .None => ""
+    }
+    let harden = shields.ShieldsEngine.hardening_js(level)
+    let out: str = ""
+    if !css.is_empty() {
+        let esc = css.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+        out.push("(function(){try{var s=document.getElementById('aeven-shields-cosmetic');if(!s){s=document.createElement('style');s.id='aeven-shields-cosmetic';(document.head||document.documentElement).appendChild(s);}s.textContent='")
+        out.push(esc)
+        out.push("';}catch(e){}})();")
+    }
+    if !harden.is_empty() {
+        out.push("\n")
+        out.push(harden)
+    }
+    out
+}
+
+@export("aeven_shields_check_request")
+pub fn aeven_shields_check_request(
+    tab_id: u64,
+    req_url: [u8],
+    doc_url: [u8],
+    resource_ctx: u32,
+) -> u32 needs { WebViewHost } {
+    let req_s = std.text.from_utf8_slice(req_url) catch { std.Malformed { .. } => return 0u32 }
+    let doc_s = std.text.from_utf8_slice(doc_url) catch { std.Malformed { .. } => return 0u32 }
+    let box_id = WebViewHost.get_shields_box_id()
+    if box_id == 0u64 {
+        if req_s.contains("doubleclick.net") || req_s.contains("googlesyndication.com") {
+            return 1u32
+        }
+        return 0u32
+    }
+    let kind = shields.ResourceKind.from_wv2_context(resource_ctx)
+    let dec_res = std.hot.try_with_box<ShieldsRuntime, u32>(box_id) { rt =>
+        let doc_host = shields.extract_host(doc_s)
+        let level = match rt.site_levels.lookup(doc_host) {
+            .Some(l) => l
+            .None => match rt.tab_levels.lookup(tab_id) {
+                .Some(tl) => tl
+                .None => shields.ShieldLevel.Standard
+            }
+        }
+        match rt.engine.evaluate(level, req_s, doc_s, kind) {
+            shields.RequestDecision.Block { .. } => 1u32
+            shields.RequestDecision.Allow => 0u32
+        }
+    }
+    match move dec_res {
+        .Some(v) => v
+        .None => 0u32
+    }
+}

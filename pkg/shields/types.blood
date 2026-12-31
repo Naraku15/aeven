@@ -1,0 +1,94 @@
+namespace shields
+
+@derive(Eq, Show, Copy)
+pub enum ShieldLevel {
+    Off
+    Standard
+    Aggressive
+}
+
+pub fn ShieldLevel.to_str(l: ShieldLevel) -> str {
+    match l {
+        ShieldLevel.Off => "off"
+        ShieldLevel.Standard => "standard"
+        ShieldLevel.Aggressive => "aggressive"
+    }
+}
+
+pub fn ShieldLevel.from_str(s: str) -> ShieldLevel {
+    if s == "off" { ShieldLevel.Off }
+    else if s == "aggressive" { ShieldLevel.Aggressive }
+    else { ShieldLevel.Standard }
+}
+
+@derive(Eq, Show, Copy)
+pub enum ResourceKind {
+    Document
+    Subdocument
+    Script
+    Image
+    Stylesheet
+    Xhr
+    Font
+    Media
+    Other
+}
+
+/// Maps COREWEBVIEW2_WEB_RESOURCE_CONTEXT integer values to ResourceKind.
+pub fn ResourceKind.from_wv2_context(ctx: u32) -> ResourceKind {
+    match ctx {
+        1u32 => ResourceKind.Document
+        2u32 => ResourceKind.Stylesheet
+        3u32 => ResourceKind.Image
+        4u32 => ResourceKind.Media
+        5u32 => ResourceKind.Font
+        6u32 => ResourceKind.Script
+        7u32 => ResourceKind.Xhr
+        8u32 => ResourceKind.Xhr
+        9u32 => ResourceKind.Other
+        10u32 => ResourceKind.Other
+        11u32 => ResourceKind.Other
+        12u32 => ResourceKind.Other
+        13u32 => ResourceKind.Other
+        14u32 => ResourceKind.Other
+        15u32 => ResourceKind.Other
+        16u32 => ResourceKind.Other
+        _ => ResourceKind.Other
+    }
+}
+
+@derive(Eq, Show)
+pub enum RequestDecision {
+    Allow
+    Block { rule_id: u32, matched_domain: str }
+}
+
+@derive(Eq, Show, Copy)
+pub enum DomainOverride {
+    Default
+    Allow
+    Block
+}
+
+pub fn DomainOverride.to_str(d: DomainOverride) -> str {
+    match d {
+        DomainOverride.Default => "default"
+        DomainOverride.Allow => "allow"
+        DomainOverride.Block => "block"
+    }
+}
+
+pub fn DomainOverride.from_str(s: str) -> DomainOverride {
+    if s == "allow" { DomainOverride.Allow }
+    else if s == "block" { DomainOverride.Block }
+    else { DomainOverride.Default }
+}
+
+@derive(Eq, Show, Copy)
+pub struct FilterListStats {
+    pub total_rules: u64
+    pub network_block_rules: u64
+    pub network_allow_rules: u64
+    pub cosmetic_rules: u64
+    pub loaded_sources: u64
+}

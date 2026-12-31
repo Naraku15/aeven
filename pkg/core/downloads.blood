@@ -1,0 +1,75 @@
+namespace core
+
+@derive(Eq, Show, Copy)
+pub enum DownloadState {
+    InProgress
+    Completed
+    Interrupted
+    Canceled
+}
+
+pub fn DownloadState.to_str(s: DownloadState) -> str {
+    match s {
+        DownloadState.InProgress => "in_progress"
+        DownloadState.Completed => "completed"
+        DownloadState.Interrupted => "interrupted"
+        DownloadState.Canceled => "canceled"
+    }
+}
+
+pub fn DownloadState.from_str(s: str) -> DownloadState {
+    if s == "in_progress" { DownloadState.InProgress }
+    else if s == "completed" { DownloadState.Completed }
+    else if s == "canceled" { DownloadState.Canceled }
+    else { DownloadState.Interrupted }
+}
+
+pub struct DownloadItem {
+    pub db_id: i64 = 0i64
+    pub native_id: u64 = 0u64
+    pub url: str = ""
+    pub file_name: str = ""
+    pub file_path: str = ""
+    pub total_bytes: i64 = 0i64
+    pub received_bytes: i64 = 0i64
+    pub state: DownloadState = DownloadState.InProgress
+    pub in_private: bool = false
+}
+
+pub fn file_name_from_path(path: str) -> str {
+    let trimmed = path.trim()
+    if trimmed.is_empty() { return "download" }
+    let start = 0u64
+    for i in 0u64..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 92u8 || b == 47u8 {
+            start = i + 1u64
+        }
+    }
+    if start >= trimmed.len() { return "download" }
+    let name = trimmed[start..trimmed.len()].clone()
+    if name.is_empty() { "download" } else { name }
+}
+
+pub fn format_bytes(bytes: i64) -> str {
+    if bytes <= 0i64 { return "0 B" }
+    if bytes < 1024i64 { return "${bytes} B" }
+    if bytes < 1_048_576i64 { return "${bytes / 1024i64} KB" }
+    if bytes < 1_073_741_824i64 {
+        let tenths = (bytes * 10i64) / 1_048_576i64
+        let whole = tenths / 10i64
+        let frac = tenths % 10i64
+        return "${whole}.${frac} MB"
+    }
+    let tenths = (bytes * 10i64) / 1_073_741_824i64
+    let whole = tenths / 10i64
+    let frac = tenths % 10i64
+    "${whole}.${frac} GB"
+}
+
+pub fn download_percent(received: i64, total: i64) -> u32 {
+    if total <= 0i64 || received <= 0i64 { return 0u32 }
+    if received >= total { return 100u32 }
+    let pct = (received * 100i64) / total
+    if pct < 0i64 { 0u32 } else if pct > 100i64 { 100u32 } else { pct.to_u32() }
+}

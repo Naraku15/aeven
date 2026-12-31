@@ -1,0 +1,2646 @@
+namespace app
+
+pub const WEBVIEW_SLOT: u32 = 1u32
+pub const TABBAR_HEIGHT_PT: f32 = 38.0
+pub const TOOLBAR_HEIGHT_PT: f32 = 42.0
+pub const SIDEBAR_WIDTH_PT: f32 = 260.0
+pub const DRAWER_WIDTH_PT: f32 = 320.0
+pub const WIN_CAPTION_RESERVE_PT: f32 = 138.0
+pub const OMNIBOX_PAD_X: f32 = 4.0
+pub const OMNIBOX_PAD_Y: f32 = 1.0
+
+pub fn omnibox_field_font() -> ui.FieldFont {
+    ui.FieldFont { size: 13.0, face: 0u8 }
+}
+
+pub fn omnibox_text_width(rect_w: f32) -> f32 {
+    let w = rect_w - (OMNIBOX_PAD_X * 2.0)
+    if w > 1.0 { w } else { 1.0 }
+}
+
+pub struct OmniboxPointerState {
+    pub down_x: f32 = 0.0
+    pub dragged: bool = false
+    pub select_all_on_up: bool = false
+}
+
+pub fn apply_omnibox_pointer_down(
+    mut field: ui.TextField,
+    mut ptr: OmniboxPointerState,
+    host: u64,
+    x: f32,
+    rect_w: f32,
+    clicks: u32,
+    shift: bool,
+    time_ns: u64,
+    was_unfocused: bool,
+) needs { ui.WindowHost } {
+    let text_w = omnibox_text_width(rect_w)
+    let local_x = x - OMNIBOX_PAD_X
+    field.layout(host, omnibox_field_font(), text_w)
+    let at = field.hit(local_x)
+    if clicks >= 3u32 {
+        field.select_all()
+        ptr = OmniboxPointerState { down_x: x, dragged: false, select_all_on_up: false }
+    } else if clicks == 2u32 {
+        field.press(at, local_x, false, time_ns)
+        if field.selection.is_empty() && !field.value.is_empty() {
+            field.press(at, local_x, false, time_ns + 1_000_000u64)
+        }
+        ptr = OmniboxPointerState { down_x: x, dragged: false, select_all_on_up: false }
+    } else {
+        field.press(at, local_x, shift, time_ns)
+        ptr = OmniboxPointerState {
+            down_x: x
+            dragged: false
+            select_all_on_up: was_unfocused && !shift && !field.value.is_empty()
+        }
+    }
+    field.layout(host, omnibox_field_font(), text_w)
+}
+
+pub fn apply_omnibox_pointer_move(
+    mut field: ui.TextField,
+    mut ptr: OmniboxPointerState,
+    host: u64,
+    x: f32,
+    rect_w: f32,
+) needs { ui.WindowHost } {
+    let text_w = omnibox_text_width(rect_w)
+    let local_x = x - OMNIBOX_PAD_X
+    field.layout(host, omnibox_field_font(), text_w)
+    if std.f32.abs(x - ptr.down_x) > 3.0 {
+        ptr.dragged = true
+        ptr.select_all_on_up = false
+    }
+    if ptr.dragged || !ptr.select_all_on_up {
+        let at = field.hit(local_x)
+        field.drag(at)
+        field.layout(host, omnibox_field_font(), text_w)
+    }
+}
+
+pub fn apply_omnibox_pointer_up(
+    mut field: ui.TextField,
+    mut ptr: OmniboxPointerState,
+    host: u64,
+    rect_w: f32,
+) needs { ui.WindowHost } {
+    field.release()
+    if ptr.select_all_on_up && !ptr.dragged {
+        field.select_all()
+        field.layout(host, omnibox_field_font(), omnibox_text_width(rect_w))
+    }
+    ptr.dragged = false
+    ptr.select_all_on_up = false
+}
+
+pub enum UiMsg {
+    NewTab
+    ReopenClosedTab
+    CloseTab { tab_id: u64 }
+    ActivateTab { tab_id: u64 }
+    TogglePinTab { tab_id: u64 }
+    ToggleMuteTab { tab_id: u64 }
+    SleepTab { tab_id: u64 }
+    CycleTab { delta: i32 }
+    ToggleVerticalTabs
+    MoveTab { tab_id: u64, delta: i64 }
+    CreateTabGroup { tab_id: u64 }
+    CycleTabGroup { tab_id: u64 }
+    ToggleGroupCollapsed { group_id: u64 }
+    CycleGroupColor { group_id: u64 }
+    UngroupTabGroup { group_id: u64 }
+    GoBack
+    GoForward
+    ReloadOrStop
+    OpenDevTools
+    ZoomIn
+    ZoomOut
+    ZoomReset
+    ToggleBookmarksBar
+    OpenFindBar
+    CloseFindBar
+    FindQueryEdit { text: str }
+    FindNext
+    FindPrev
+    CancelDownload { native_id: u64 }
+    OpenDownloadFile { path: str }
+    RevealDownloadFile { path: str }
+    ClearDownloads
+    OmniboxChange { change: ui.FieldChange }
+    OmniboxPointerDown { x: f32, rect_w: f32, clicks: u32, shift: bool, time_ns: u64 }
+    OmniboxPointerMove { x: f32, rect_w: f32 }
+    OmniboxPointerUp { x: f32, rect_w: f32 }
+    OmniboxPointerCancel
+    SubmitOmnibox
+    CancelOmnibox
+    FocusOmnibox
+    OmniboxNavSuggestion { delta: i64 }
+    OmniboxAcceptInline
+    PickSuggestion { url: str }
+    NewTabSearchEdit { text: str }
+    SubmitNewTabSearch
+    OpenQuickUrl { url: str }
+    NewWindow
+    NewPrivateWindow
+    PrintPage
+    ToggleSidebar
+    SetSidebarOpen { open: bool }
+    SetSidebarTab { tab: core.SidebarTab }
+    OpenSidebarTabAndCloseDrawer { tab: core.SidebarTab }
+    ToggleDrawer { drawer: core.DrawerKind }
+    SetMenuSub { sub: u8 }
+    OpenClearDataMenu
+    CloseDrawers
+    HandleEscape
+    ToggleBookmark
+    RemoveBookmark { url: str }
+    ClearHistory
+    SetSiteShield { level: shields.ShieldLevel }
+    UpdateShieldLists
+    SetDomainOverride { host: str, action: str }
+    SetTheme { theme: core.ThemeId }
+    SetAppIcon { icon: core.AppIconId }
+    SetUiIconStyle { style: core.UiIconStyle }
+    SetSearchEngine { engine: core.SearchEngine }
+    SetHibernationMinutes { mins: u64 }
+    ToggleDefaultProto { bit: u32 }
+    RegisterDefaultBrowser
+    OpenWindowsDefaultApps
+    RefreshDefaultBrowserStatus
+    UnregisterDefaultBrowser
+    Quit
+}
+
+pub struct TabSnap {
+    pub id: u64
+    pub url: str
+    pub title: str
+    pub pinned: bool
+    pub group_id: u64 = 0u64
+    pub audible: bool
+    pub muted: bool = false
+    pub zoom_pct: u32 = 100u32
+    pub loading: bool
+    pub hibernated: bool
+    pub can_go_back: bool
+    pub can_go_forward: bool
+    pub blocked_count: u64
+    pub blocked_hosts: Vec<str>
+    pub favicon: ui.ImageId = ui.ImageId.none()
+}
+
+@derive(Copy)
+pub struct AppIconSet {
+    pub eclipse: ui.ImageId = ui.ImageId.none()
+    pub garnet: ui.ImageId = ui.ImageId.none()
+    pub capillary: ui.ImageId = ui.ImageId.none()
+    pub eclipse_clean: ui.ImageId = ui.ImageId.none()
+    pub garnet_clean: ui.ImageId = ui.ImageId.none()
+    pub capillary_clean: ui.ImageId = ui.ImageId.none()
+    pub shield_glass: ui.ImageId = ui.ImageId.none()
+    pub shield_blood: ui.ImageId = ui.ImageId.none()
+    pub shield_crimson: ui.ImageId = ui.ImageId.none()
+    pub emblem_ruby: ui.ImageId = ui.ImageId.none()
+}
+
+pub fn AppIconSet.for_id(s: AppIconSet, id: core.AppIconId) -> ui.ImageId {
+    match id {
+        core.AppIconId.Eclipse => s.eclipse
+        core.AppIconId.Garnet => s.garnet
+        core.AppIconId.Capillary => s.capillary
+        core.AppIconId.EclipseClean => s.eclipse_clean
+        core.AppIconId.GarnetClean => s.garnet_clean
+        core.AppIconId.CapillaryClean => s.capillary_clean
+        core.AppIconId.ShieldGlass => s.shield_glass
+        core.AppIconId.ShieldBlood => s.shield_blood
+        core.AppIconId.ShieldCrimson => s.shield_crimson
+        core.AppIconId.EmblemRuby => s.emblem_ruby
+    }
+}
+
+@derive(Copy)
+pub struct UiIconPack {
+    pub back: ui.ImageId = ui.ImageId.none()
+    pub forward: ui.ImageId = ui.ImageId.none()
+    pub reload: ui.ImageId = ui.ImageId.none()
+    pub stop: ui.ImageId = ui.ImageId.none()
+    pub sidebar: ui.ImageId = ui.ImageId.none()
+    pub star_off: ui.ImageId = ui.ImageId.none()
+    pub star_on: ui.ImageId = ui.ImageId.none()
+    pub download: ui.ImageId = ui.ImageId.none()
+    pub menu: ui.ImageId = ui.ImageId.none()
+    pub lock: ui.ImageId = ui.ImageId.none()
+    pub globe: ui.ImageId = ui.ImageId.none()
+    pub search: ui.ImageId = ui.ImageId.none()
+    pub new_tab: ui.ImageId = ui.ImageId.none()
+    pub close: ui.ImageId = ui.ImageId.none()
+    pub audio_on: ui.ImageId = ui.ImageId.none()
+    pub audio_muted: ui.ImageId = ui.ImageId.none()
+    pub pin: ui.ImageId = ui.ImageId.none()
+    pub sleep: ui.ImageId = ui.ImageId.none()
+    pub chevron_down: ui.ImageId = ui.ImageId.none()
+    pub chevron_right: ui.ImageId = ui.ImageId.none()
+    pub arrow_up: ui.ImageId = ui.ImageId.none()
+    pub arrow_down: ui.ImageId = ui.ImageId.none()
+    pub group: ui.ImageId = ui.ImageId.none()
+    pub private_mask: ui.ImageId = ui.ImageId.none()
+    pub history: ui.ImageId = ui.ImageId.none()
+    pub settings: ui.ImageId = ui.ImageId.none()
+    pub folder: ui.ImageId = ui.ImageId.none()
+    pub zoom_in: ui.ImageId = ui.ImageId.none()
+    pub zoom_out: ui.ImageId = ui.ImageId.none()
+    pub print: ui.ImageId = ui.ImageId.none()
+    pub devtools: ui.ImageId = ui.ImageId.none()
+    pub trash: ui.ImageId = ui.ImageId.none()
+}
+
+pub struct WindowViewState {
+    pub window_id: u64 = 1u64
+    pub is_private: bool = false
+    pub theme: core.ThemeId = core.ThemeId.BloodDark
+    pub app_icon: core.AppIconId = core.AppIconId.EmblemRuby
+    pub ui_icon_style: core.UiIconStyle = core.UiIconStyle.RubyTitanium
+    pub ui_icons: UiIconPack = UiIconPack {}
+    pub app_icons: AppIconSet = AppIconSet {}
+    pub app_icons_small: AppIconSet = AppIconSet {}
+    pub app_icons_hd: AppIconSet = AppIconSet {}
+    pub shield_img_off: ui.ImageId = ui.ImageId.none()
+    pub shield_img_std: ui.ImageId = ui.ImageId.none()
+    pub shield_img_agg: ui.ImageId = ui.ImageId.none()
+    pub shield_img_hd_off: ui.ImageId = ui.ImageId.none()
+    pub shield_img_hd_std: ui.ImageId = ui.ImageId.none()
+    pub shield_img_hd_agg: ui.ImageId = ui.ImageId.none()
+    pub omnibox_focused: bool = false
+    pub search_engine: core.SearchEngine = core.SearchEngine.Google
+    pub hibernation_minutes: u64 = 10u64
+    pub total_blocked: u64 = 0u64
+    pub vertical_tabs: bool = false
+    pub tab_groups: Vec<core.TabGroup> = []
+    pub tabs: Vec<TabSnap> = []
+    pub active_tab_id: u64 = 0u64
+    pub active_url: str = core.NEWTAB_URL
+    pub active_host: str = ""
+    pub active_loading: bool = false
+    pub active_can_back: bool = false
+    pub active_can_fwd: bool = false
+    pub active_blocked: u64 = 0u64
+    pub active_blocked_hosts: Vec<str> = []
+    pub active_blocked_entries: Vec<core.BlockedDomainEntry> = []
+    pub domain_overrides: Vec<store.DomainRuleRow> = []
+    pub shields_total_rules: u64 = 0u64
+    pub shields_loaded_sources: u64 = 1u64
+    pub shields_updating: bool = false
+    pub shields_status_msg: str = ""
+    pub shields_lists_updated_ms: i64 = 0i64
+    pub active_shield_level: shields.ShieldLevel = shields.ShieldLevel.Standard
+    pub active_is_bookmarked: bool = false
+    pub active_muted: bool = false
+    pub active_zoom_pct: u32 = 100u32
+    pub bookmarks_bar_open: bool = false
+    pub find_open: bool = false
+    pub find_query: str = ""
+    pub downloads: Vec<core.DownloadItem> = []
+    pub omnibox_field: ui.TextField = ui.TextField {}
+    pub omnibox_dirty: bool = false
+    pub omnibox_ptr_down: bool = false
+    pub newtab_query: str = ""
+    pub suggestions: Vec<core.Suggestion> = []
+    pub suggestion_idx: i64 = -1i64
+    pub inline_completion: str = ""
+    pub sidebar_open: bool = false
+    pub sidebar_tab: core.SidebarTab = core.SidebarTab.Bookmarks
+    pub drawer: core.DrawerKind = core.DrawerKind.None
+    pub menu_sub: u8 = 0u8
+    pub bookmarks: Vec<store.BookmarkEntry> = []
+    pub recent_history: Vec<store.HistoryEntry> = []
+    pub default_proto_mask: u32 = 7u32
+    pub default_status_bits: u32 = 0u32
+    pub default_status_note: str = ""
+}
+
+pub fn omnibox_field_id() -> ui.Id {
+    ui.key("aeven_root").child("toolbar").child("omni_wrap").child("omnibox")
+}
+
+pub fn find_field_id() -> ui.Id {
+    ui.key("aeven_root").child("findbar").child("find_input")
+}
+
+pub fn rgba_to_ui(c: core.Rgba) -> ui.Color {
+    ui.Color.srgb(c.r, c.g, c.b, c.a.to_f32() / 255.0)
+}
+
+pub fn truncate_label(s: str, max_chars: u64) -> str {
+    if max_chars == 0u64 { return "" }
+    let pos: u64 = 0u64
+    let count: u64 = 0u64
+    let cut_pos: u64 = 0u64
+    let exceeded = false
+    while pos < s.len() {
+        if count == max_chars {
+            cut_pos = pos
+            exceeded = true
+            break
+        }
+        let d = std.text.decode_char(s, pos)
+        let step = if d.len > 0u64 { d.len } else { 1u64 }
+        pos += step
+        count += 1u64
+    }
+    if !exceeded {
+        return s.clone()
+    }
+    let safe_cut = s.floor_char_boundary(cut_pos)
+    let out: str = ""
+    out.push(s[0u64..safe_cut])
+    out.push("...")
+    out
+}
+
+priv fn active_shield_img(ws: WindowViewState) -> ui.ImageId {
+    match ws.active_shield_level {
+        shields.ShieldLevel.Off => ws.shield_img_off
+        shields.ShieldLevel.Standard => ws.shield_img_std
+        shields.ShieldLevel.Aggressive => ws.shield_img_agg
+    }
+}
+
+priv fn active_shield_hd_img(ws: WindowViewState) -> ui.ImageId {
+    let hd = match ws.active_shield_level {
+        shields.ShieldLevel.Off => ws.shield_img_hd_off
+        shields.ShieldLevel.Standard => ws.shield_img_hd_std
+        shields.ShieldLevel.Aggressive => ws.shield_img_hd_agg
+    }
+    if !hd.is_none() { hd } else { active_shield_img(ws) }
+}
+
+priv fn active_app_icon_small_img(ws: WindowViewState) -> ui.ImageId {
+    let sm = ws.app_icons_small.for_id(ws.app_icon)
+    if !sm.is_none() { sm } else { ws.app_icons.for_id(ws.app_icon) }
+}
+
+priv fn active_app_icon_hd_img(ws: WindowViewState) -> ui.ImageId {
+    let hd = ws.app_icons_hd.for_id(ws.app_icon)
+    if !hd.is_none() { hd } else { ws.app_icons.for_id(ws.app_icon) }
+}
+
+priv fn draw_icon(
+    key: str,
+    img: ui.ImageId,
+    sz: f32,
+    fallback: str,
+    col: ui.Color,
+    mut v: ui.View<UiMsg>,
+) {
+    if !img.is_none() {
+        v.image(key, ui.Size { w: sz, h: sz }, img)
+    } else {
+        let fb_st = v.style(ui.Style {
+            color: .Some(col)
+            font: ui.Font { size_pt: if sz >= 16.0 { 11.5 } else { 9.5 }, face: ui.FACE_SEMIBOLD }
+        })
+        v.text(key, fallback, fb_st)
+    }
+}
+
+priv fn draw_icon_btn(
+    key: str,
+    w_pt: f32,
+    h_pt: f32,
+    img: ui.ImageId,
+    icon_sz: f32,
+    fallback: str,
+    col: ui.Color,
+    st: ui.StyleId,
+    move msg: UiMsg,
+    mut v: ui.View<UiMsg>,
+) {
+    v.row(key, ui.Box { w: .Fixed { pt: w_pt }, h: .Fixed { pt: h_pt }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        draw_icon("ic", img, icon_sz, fallback, col, mut v)
+    }
+}
+
+priv fn group_color_ui(color: str, pal: core.ThemePalette) -> ui.Color {
+    if color == "blue" { ui.Color.srgb(59u8, 130u8, 246u8, 1.0) }
+    else if color == "green" { ui.Color.srgb(16u8, 185u8, 129u8, 1.0) }
+    else if color == "amber" { ui.Color.srgb(245u8, 158u8, 11u8, 1.0) }
+    else if color == "purple" { ui.Color.srgb(168u8, 85u8, 247u8, 1.0) }
+    else { rgba_to_ui(pal.accent) }
+}
+
+priv fn find_view_group(groups: [core.TabGroup], gid: u64) -> Option<core.TabGroup> {
+    for i in 0u64..groups.len {
+        if groups[i].id == gid {
+            return .Some(groups[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn count_tabs_in_group(tabs: [TabSnap], gid: u64) -> u64 {
+    let cnt: u64 = 0u64
+    for i in 0u64..tabs.len {
+        if tabs[i].group_id == gid { cnt += 1u64 }
+    }
+    cnt
+}
+
+pub fn sidebar_tabs_active(ws: WindowViewState) -> bool {
+    ws.sidebar_open && (ws.sidebar_tab is core.SidebarTab.Tabs)
+}
+
+priv fn active_app_icon_img(ws: WindowViewState) -> ui.ImageId {
+    ws.app_icons.for_id(ws.app_icon)
+}
+
+priv fn tab_fallback_glyph(url: str, title: str) -> str {
+    let host = shields.extract_host(url)
+    let src: str = if !host.is_empty() {
+        if host.starts_with("www.") && host.len() > 4u64 {
+            host[4u64..host.len()].clone()
+        } else {
+            host
+        }
+    } else if !title.is_empty() {
+        title.clone()
+    } else {
+        "A"
+    }
+    if src.is_empty() { return "A" }
+    let b = src.byte(0u64)
+    if b >= 97u8 && b <= 122u8 {
+        return std.text.from_scalar((b - 32u8).to_u32())
+    }
+    if (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) {
+        return std.text.from_scalar(b.to_u32())
+    }
+    "A"
+}
+
+priv fn draw_tab_icon(
+    key: str,
+    t: TabSnap,
+    ws: WindowViewState,
+    pal: core.ThemePalette,
+    size_pt: f32,
+    mut v: ui.View<UiMsg>,
+) {
+    if !t.favicon.is_none() {
+        v.image(key, ui.Size { w: size_pt, h: size_pt }, t.favicon)
+        return
+    }
+    if core.is_internal_url(t.url) {
+        let app_img = active_app_icon_small_img(ws)
+        if !app_img.is_none() {
+            v.image(key, ui.Size { w: size_pt, h: size_pt }, app_img)
+            return
+        }
+    }
+    let badge_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.surface_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.border))
+        radius: 4.0
+    })
+    let glyph_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(if core.is_internal_url(t.url) { pal.accent } else { pal.text_primary }))
+        font: ui.Font { size_pt: if size_pt >= 16.0 { 9.5 } else { 8.5 }, face: ui.FACE_BOLD }
+    })
+    let g = if core.is_internal_url(t.url) { "A" } else { tab_fallback_glyph(t.url, t.title) }
+    v.row(key, ui.Box { w: .Fixed { pt: size_pt }, h: .Fixed { pt: size_pt }, align: .Center, justify: .Center, style: badge_st }) { mut v =>
+        v.text("g", g, glyph_st)
+    }
+}
+
+priv fn draw_tabbar(ws: WindowViewState, pal: core.ThemePalette, mut v: ui.View<UiMsg>) {
+    let bar_bg = if ws.is_private { rgba_to_ui(pal.private_bar_bg) } else { rgba_to_ui(pal.tabbar_bg) }
+    let tabbar_st = v.style(ui.Style {
+        bg: .Some(bar_bg)
+        pad: ui.Insets { left: 8.0, top: 4.0, right: WIN_CAPTION_RESERVE_PT, bottom: 0.0, specified: true }
+        clip_children: true
+    })
+    let lead_clip_st = v.style(ui.Style {
+        clip_children: true
+    })
+    let txt_primary = rgba_to_ui(pal.text_primary)
+    let txt_muted = rgba_to_ui(pal.text_muted)
+    let tab_active_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.tab_active_bg))
+        color: .Some(txt_primary)
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 4.0)
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.border))
+    })
+    let tab_idle_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.tab_inactive_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        color: .Some(txt_muted)
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 4.0)
+    })
+    let tab_sleep_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.tab_inactive_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        color: .Some(txt_muted)
+        opacity: 0.65
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 4.0)
+    })
+    let close_st = v.style(ui.Style {
+        color: .Some(txt_muted)
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 4.0
+    })
+    let audio_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.accent))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 4.0
+    })
+    let add_st = v.style(ui.Style {
+        color: .Some(txt_primary)
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 6.0
+    })
+    let priv_badge_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.private_badge_bg))
+        color: .Some(txt_primary)
+        radius: 5.0
+        pad: ui.Insets.xy(7.0, 3.0)
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
+    })
+    let tab_txt_st = v.style(ui.Style {
+        color: .Some(txt_primary)
+        font: ui.Font { size_pt: 12.0 }
+    })
+    let tab_muted_txt_st = v.style(ui.Style {
+        color: .Some(txt_muted)
+        font: ui.Font { size_pt: 12.0 }
+    })
+
+    let win_w = v.width()
+    let eff_win_w = if win_w > 200.0 { win_w } else { 1200.0 }
+    let vis_pinned: u64 = 0u64
+    let vis_unpinned: u64 = 0u64
+    let vis_groups: Vec<u64> = []
+    for i in 0..ws.tabs.len() {
+        let t = ws.tabs[i]
+        let is_act = t.id == ws.active_tab_id
+        let hidden = false
+        if t.group_id != 0u64 {
+            if find_view_group(ws.tab_groups.view_of(), t.group_id) is .Some(g) {
+                if !vis_groups.contains(g.id) { vis_groups.push(g.id) }
+                if g.collapsed && !is_act { hidden = true }
+            }
+        }
+        if !hidden {
+            if t.pinned { vis_pinned += 1u64 } else { vis_unpinned += 1u64 }
+        }
+    }
+    let priv_res: f32 = if ws.is_private { 76.0 } else { 0.0 }
+    let grp_res: f32 = vis_groups.len().to_f32() * 98.0
+    let total_items = vis_pinned + vis_unpinned + vis_groups.len() + (if ws.is_private { 1u64 } else { 0u64 }) + 1u64
+    let gaps_res: f32 = total_items.to_f32() * 4.0
+    let avail_strip = eff_win_w - WIN_CAPTION_RESERVE_PT - 16.0 - 34.0 - priv_res - grp_res - gaps_res
+    let safe_strip = if avail_strip > 120.0 { avail_strip } else { 120.0 }
+    let pin_w_pt: f32 = if vis_pinned > 0u64 {
+        let ideal_p = 108.0
+        if (vis_pinned.to_f32() * ideal_p) > (safe_strip * 0.45) && vis_unpinned > 0u64 {
+            let shrunk = (safe_strip * 0.45) / vis_pinned.to_f32()
+            if shrunk < 56.0 { 56.0 } else { shrunk }
+        } else {
+            ideal_p
+        }
+    } else {
+        108.0
+    }
+    let rem_for_unpinned = safe_strip - (vis_pinned.to_f32() * pin_w_pt)
+    let dyn_tab_w: f32 = if vis_unpinned > 0u64 {
+        let raw_w = rem_for_unpinned / vis_unpinned.to_f32()
+        if raw_w > 184.0 { 184.0 } else if raw_w < 54.0 { 54.0 } else { raw_w }
+    } else {
+        184.0
+    }
+
+    v.row("tabbar", ui.Box { w: .Fill, h: .Fixed { pt: TABBAR_HEIGHT_PT }, align: .Center, gap: 4.0, style: tabbar_st }) { mut v =>
+        if ws.is_private {
+            v.text("priv_badge", "Privada", priv_badge_st)
+        }
+        let shown_groups: Vec<u64> = []
+        for i in 0..ws.tabs.len() {
+            let t = ws.tabs[i]
+            let is_act = t.id == ws.active_tab_id
+            let grp_opt: Option<core.TabGroup> = if t.group_id != 0u64 {
+                find_view_group(ws.tab_groups.view_of(), t.group_id)
+            } else {
+                .None
+            }
+            if grp_opt is .Some(g) {
+                if !shown_groups.contains(g.id) {
+                    shown_groups.push(g.id)
+                    let gcol = group_color_ui(g.color, pal)
+                    let grp_pill_st = v.style(ui.Style {
+                        bg: .Some(rgba_to_ui(pal.surface_bg))
+                        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                        border_w: 1.5
+                        border: .Some(gcol)
+                        radius: 6.0
+                        pad: ui.Insets.xy(6.0, 2.0)
+                    })
+                    let grp_lbl_st = v.style(ui.Style {
+                        color: .Some(gcol)
+                        font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
+                    })
+                    let chev_img = if g.collapsed { ws.ui_icons.chevron_right } else { ws.ui_icons.chevron_down }
+                    let chev_fb = if g.collapsed { ">" } else { "v" }
+                    v.row("grp_${g.id}", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0, style: grp_pill_st }) { mut v =>
+                        v.on_click(UiMsg.ToggleGroupCollapsed { group_id: g.id })
+                        draw_icon("gc", chev_img, 12.0, chev_fb, gcol, mut v)
+                        v.text("gt", truncate_label(g.title, 12u64), grp_lbl_st)
+                        draw_icon_btn("grp_close_${g.id}", 18.0, 18.0, ws.ui_icons.close, 12.0, "×", gcol, close_st, UiMsg.UngroupTabGroup { group_id: g.id }, mut v)
+                    }
+                }
+                if g.collapsed && !is_act {
+                    continue
+                }
+            }
+
+            let st = match grp_opt {
+                .Some(g) => {
+                    let gcol = group_color_ui(g.color, pal)
+                    if is_act {
+                        v.style(ui.Style {
+                            bg: .Some(rgba_to_ui(pal.tab_active_bg))
+                            color: .Some(txt_primary)
+                            radius: 6.0
+                            pad: ui.Insets.xy(8.0, 4.0)
+                            border_w: 1.5
+                            border: .Some(gcol)
+                        })
+                    } else if t.hibernated {
+                        v.style(ui.Style {
+                            bg: .Some(rgba_to_ui(pal.tab_inactive_bg))
+                            hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                            color: .Some(txt_muted)
+                            opacity: 0.65
+                            radius: 6.0
+                            pad: ui.Insets.xy(8.0, 4.0)
+                            border_w: 1.0
+                            border: .Some(gcol)
+                        })
+                    } else {
+                        v.style(ui.Style {
+                            bg: .Some(rgba_to_ui(pal.tab_inactive_bg))
+                            hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                            color: .Some(txt_muted)
+                            radius: 6.0
+                            pad: ui.Insets.xy(8.0, 4.0)
+                            border_w: 1.0
+                            border: .Some(gcol)
+                        })
+                    }
+                }
+                .None => if is_act { tab_active_st } else if t.hibernated { tab_sleep_st } else { tab_idle_st }
+            }
+            let raw_title = if t.title.is_empty() { "Nova aba" } else { t.title }
+            let tab_uid = ui.key("aeven_root").child("tabbar").child("tab_${t.id}")
+            let tab_hov = v.hover_within(tab_uid)
+            let show_close = !t.pinned && (is_act || tab_hov)
+            let has_audio = t.audible || t.muted
+            let tab_w_pt: f32 = if t.pinned { pin_w_pt } else { dyn_tab_w }
+            let trail_w: f32 = (if t.pinned { 14.0 } else { 0.0 })
+                + (if t.hibernated { 14.0 } else { 0.0 })
+                + (if has_audio { 26.0 } else { 0.0 })
+                + (if show_close { 22.0 } else { 0.0 })
+            let text_avail_pt = tab_w_pt - 42.0 - trail_w
+            let raw_chars = if text_avail_pt > 20.0 { (text_avail_pt / 6.8).to_u64() } else { 3u64 }
+            let max_chars = if t.pinned {
+                if has_audio { 4u64 } else if raw_chars > 8u64 { 8u64 } else { raw_chars }
+            } else {
+                let cap = if has_audio { 13u64 } else { 18u64 }
+                if raw_chars > cap { cap } else if raw_chars < 3u64 { 3u64 } else { raw_chars }
+            }
+            let label = truncate_label(raw_title, max_chars)
+            let tab_w: ui.Sizing = .Fixed { pt: tab_w_pt }
+
+            v.row("tab_${t.id}", ui.Box { w: tab_w, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 4.0, style: st }) { mut v =>
+                v.on_click(UiMsg.ActivateTab { tab_id: t.id })
+                v.row("lead", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, style: lead_clip_st }) { mut v =>
+                    draw_tab_icon("fav", t, ws, pal, 16.0, mut v)
+                    v.text("lbl", label, if is_act { tab_txt_st } else { tab_muted_txt_st })
+                }
+                v.row("trail", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+                    if t.pinned {
+                        draw_icon("pin", ws.ui_icons.pin, 12.0, "P", rgba_to_ui(pal.accent), mut v)
+                    }
+                    if t.hibernated {
+                        draw_icon("slp", ws.ui_icons.sleep, 12.0, "Z", txt_muted, mut v)
+                    }
+                    if has_audio {
+                        let a_img = if t.muted { ws.ui_icons.audio_muted } else { ws.ui_icons.audio_on }
+                        let a_fb = if t.muted { "M" } else { "A" }
+                        draw_icon_btn("tab_audio_${t.id}", 24.0, 24.0, a_img, 22.0, a_fb, rgba_to_ui(pal.accent), audio_st, UiMsg.ToggleMuteTab { tab_id: t.id }, mut v)
+                    }
+                    if show_close {
+                        draw_icon_btn("tab_close_${t.id}", 20.0, 20.0, ws.ui_icons.close, 16.0, "×", txt_muted, close_st, UiMsg.CloseTab { tab_id: t.id }, mut v)
+                    }
+                }
+            }
+        }
+        draw_icon_btn("btn_new_tab", 30.0, 30.0, ws.ui_icons.new_tab, 20.0, "+", txt_primary, add_st, UiMsg.NewTab, mut v)
+    }
+}
+
+priv fn draw_vertical_titlebar(ws: WindowViewState, pal: core.ThemePalette, mut v: ui.View<UiMsg>) {
+    let bar_bg = if ws.is_private { rgba_to_ui(pal.private_bar_bg) } else { rgba_to_ui(pal.tabbar_bg) }
+    let bar_st = v.style(ui.Style {
+        bg: .Some(bar_bg)
+        pad: ui.Insets { left: 10.0, top: 4.0, right: WIN_CAPTION_RESERVE_PT, bottom: 0.0, specified: true }
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_primary))
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_BOLD }
+    })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.surface_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 5.0
+        pad: ui.Insets.xy(8.0, 3.0)
+    })
+    let btn_lbl_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_muted))
+        font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD }
+    })
+    let app_sm = active_app_icon_small_img(ws)
+    v.row("vtitlebar", ui.Box { w: .Fill, h: .Fixed { pt: TABBAR_HEIGHT_PT }, align: .Center, gap: 8.0, style: bar_st }) { mut v =>
+        if !app_sm.is_none() {
+            v.image("vt_logo", ui.Size { w: 16.0, h: 16.0 }, app_sm)
+        }
+        v.text("vt_title", if ws.is_private { "Aeven Privada" } else { "Aeven" }, title_st)
+        v.row("btn_tabs_top", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, gap: 5.0, style: btn_st }) { mut v =>
+            v.on_click(UiMsg.ToggleSidebar)
+            draw_icon("ic", ws.ui_icons.sidebar, 14.0, "≡", rgba_to_ui(pal.text_muted), mut v)
+            v.text("lbl", "Abas no topo", btn_lbl_st)
+        }
+    }
+}
+
+priv fn draw_sidebar_tab_row(
+    key: str,
+    t: TabSnap,
+    ws: WindowViewState,
+    pal: core.ThemePalette,
+    group_color: Option<ui.Color>,
+    mut v: ui.View<UiMsg>,
+) {
+    let is_act = t.id == ws.active_tab_id
+    let txt_primary = rgba_to_ui(pal.text_primary)
+    let txt_muted = rgba_to_ui(pal.text_muted)
+    let row_st = match group_color {
+        .Some(gcol) => v.style(ui.Style {
+            bg: .Some(rgba_to_ui(if is_act { pal.tab_active_bg } else { pal.panel_bg }))
+            hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+            opacity: if !is_act && t.hibernated { 0.6 } else { 1.0 }
+            border_w: if is_act { 1.5 } else { 1.0 }
+            border: .Some(gcol)
+            radius: 6.0
+            pad: ui.Insets.xy(8.0, 5.0)
+        })
+        .None => v.style(ui.Style {
+            bg: .Some(rgba_to_ui(if is_act { pal.tab_active_bg } else { pal.panel_bg }))
+            hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+            opacity: if !is_act && t.hibernated { 0.6 } else { 1.0 }
+            border_w: if is_act { 1.0 } else { 0.0 }
+            border: if is_act { .Some(rgba_to_ui(pal.border)) } else { .None }
+            radius: 6.0
+            pad: ui.Insets.xy(8.0, 5.0)
+        })
+    }
+    let lbl_st = v.style(ui.Style {
+        color: .Some(if is_act { txt_primary } else { txt_muted })
+        font: ui.Font { size_pt: 12.0, face: if is_act { ui.FACE_SEMIBOLD } else { 0u8 } }
+    })
+    let cls_st = v.style(ui.Style {
+        color: .Some(txt_muted)
+        hover_bg: .Some(rgba_to_ui(pal.surface_bg))
+        radius: 4.0
+    })
+    let aud_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.accent))
+        hover_bg: .Some(rgba_to_ui(pal.surface_bg))
+        radius: 4.0
+    })
+    let lead_clip_st = v.style(ui.Style {
+        clip_children: true
+    })
+    let raw_title = if t.title.is_empty() { "Nova aba" } else { t.title }
+    let sb_tab_uid = ui.key("aeven_root").child("body").child("sidebar_pane").child("side_scroll").child(key)
+    let sb_tab_hov = v.hover_within(sb_tab_uid)
+    let has_audio = t.audible || t.muted
+    let show_close = !t.pinned && (is_act || sb_tab_hov)
+    let max_chars: u64 = if has_audio { 13u64 } else { 20u64 }
+
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0, style: row_st }) { mut v =>
+        v.on_click(UiMsg.ActivateTab { tab_id: t.id })
+        v.row("lead", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, style: lead_clip_st }) { mut v =>
+            draw_tab_icon("sfav", t, ws, pal, 16.0, mut v)
+            v.text("slbl", truncate_label(raw_title, max_chars), lbl_st)
+        }
+        v.row("trail", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
+            if t.pinned {
+                draw_icon("pin_ic", ws.ui_icons.pin, 12.0, "P", rgba_to_ui(pal.accent), mut v)
+            }
+            if t.hibernated {
+                draw_icon("slp_ic", ws.ui_icons.sleep, 12.0, "Z", txt_muted, mut v)
+            }
+            if has_audio {
+                let a_img = if t.muted { ws.ui_icons.audio_muted } else { ws.ui_icons.audio_on }
+                let a_fb = if t.muted { "M" } else { "A" }
+                draw_icon_btn("sb_audio_${t.id}", 26.0, 26.0, a_img, 22.0, a_fb, rgba_to_ui(pal.accent), aud_st, UiMsg.ToggleMuteTab { tab_id: t.id }, mut v)
+            }
+            if show_close {
+                draw_icon_btn("sb_close_${t.id}", 22.0, 22.0, ws.ui_icons.close, 16.0, "×", txt_muted, cls_st, UiMsg.CloseTab { tab_id: t.id }, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_toolbar(ws: WindowViewState, pal: core.ThemePalette, mut v: ui.View<UiMsg>) {
+    let toolbar_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.toolbar_bg))
+        pad: ui.Insets.xy(8.0, 0.0)
+    })
+    let prog_on_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.accent))
+    })
+    let prog_off_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.border))
+    })
+    let txt_primary = rgba_to_ui(pal.text_primary)
+    let txt_muted = rgba_to_ui(pal.text_muted)
+    let icon_btn_st = v.style(ui.Style {
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 6.0
+    })
+    let icon_btn_active_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 6.0
+    })
+    let icon_btn_dim_st = v.style(ui.Style {
+        opacity: 0.42
+        radius: 6.0
+    })
+    let dl_active_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.surface_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        border_w: 1.5
+        border: .Some(rgba_to_ui(pal.accent))
+        radius: 6.0
+    })
+    let omnibox_wrap_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.omnibox_bg))
+        border_w: if ws.omnibox_focused { 1.5 } else { 1.0 }
+        border: .Some(rgba_to_ui(if ws.omnibox_focused { pal.omnibox_focus_border } else { pal.omnibox_border }))
+        radius: 8.0
+        pad: ui.Insets.xy(7.0, 1.0)
+    })
+    let omnibox_field_st = v.style(ui.Style {
+        color: .Some(txt_primary)
+        font: ui.Font { size_pt: 13.0 }
+        pad: ui.Insets { left: OMNIBOX_PAD_X, top: OMNIBOX_PAD_Y, right: OMNIBOX_PAD_X, bottom: OMNIBOX_PAD_Y, specified: true }
+    })
+    let shield_col = match ws.active_shield_level {
+        shields.ShieldLevel.Off => txt_muted
+        shields.ShieldLevel.Standard => rgba_to_ui(pal.shields_ok)
+        shields.ShieldLevel.Aggressive => rgba_to_ui(pal.accent)
+    }
+    let shield_pill_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.panel_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        color: .Some(shield_col)
+        radius: 6.0
+        pad: ui.Insets.xy(6.0, 2.0)
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
+    })
+    let shield_btn_st = v.style(ui.Style {
+        bg: if ws.drawer is core.DrawerKind.Shields { .Some(rgba_to_ui(pal.tab_hover_bg)) } else { .None }
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 6.0
+    })
+    let star_btn_st = v.style(ui.Style {
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 5.0
+    })
+
+    v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: TOOLBAR_HEIGHT_PT - 2.0 }, align: .Center, gap: 4.0, style: toolbar_st }) { mut v =>
+        draw_icon_btn("btn_back", 38.0, 38.0, ws.ui_icons.back, 34.0, "<", if ws.active_can_back { txt_primary } else { txt_muted }, if ws.active_can_back { icon_btn_st } else { icon_btn_dim_st }, UiMsg.GoBack, mut v)
+        draw_icon_btn("btn_fwd", 38.0, 38.0, ws.ui_icons.forward, 34.0, ">", if ws.active_can_fwd { txt_primary } else { txt_muted }, if ws.active_can_fwd { icon_btn_st } else { icon_btn_dim_st }, UiMsg.GoForward, mut v)
+        let rel_img = if ws.active_loading { ws.ui_icons.stop } else { ws.ui_icons.reload }
+        let rel_fb = if ws.active_loading { "×" } else { "↻" }
+        draw_icon_btn("btn_reload", 38.0, 38.0, rel_img, 34.0, rel_fb, txt_primary, icon_btn_st, UiMsg.ReloadOrStop, mut v)
+        draw_icon_btn("btn_sidebar", 38.0, 38.0, ws.ui_icons.sidebar, 34.0, "≡", txt_primary, if ws.sidebar_open { icon_btn_active_st } else { icon_btn_st }, UiMsg.ToggleSidebar, mut v)
+
+        v.row("tb_spacer_l", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+
+        // Centered responsive Omnibox + Security icon + Zoom + Bookmark star
+        v.row("omni_wrap", ui.Box { w: .Fill, max_w: 1080.0, h: .Fixed { pt: 34.0 }, align: .Center, gap: 5.0, style: omnibox_wrap_st }) { mut v =>
+            let sec_img = if ws.active_url.starts_with("https://") {
+                ws.ui_icons.lock
+            } else if ws.active_url.starts_with("http://") {
+                ws.ui_icons.globe
+            } else {
+                ws.ui_icons.search
+            }
+            let sec_fb = if ws.active_url.starts_with("https://") { "🔒" } else if ws.active_url.starts_with("http://") { "i" } else { "⌕" }
+            let sec_col = if ws.active_url.starts_with("https://") { rgba_to_ui(pal.shields_ok) } else { txt_muted }
+            v.row("omni_sec", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: star_btn_st }) { mut v =>
+                v.on_click(UiMsg.ToggleDrawer { drawer: core.DrawerKind.Shields })
+                draw_icon("ic", sec_img, 26.0, sec_fb, sec_col, mut v)
+            }
+            v.text_field(
+                "omnibox",
+                "Pesquisar ou digitar URL (!g !yt !gh !b)",
+                ws.omnibox_field,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 26.0 }, style: omnibox_field_st },
+                { move change => UiMsg.OmniboxChange { change } },
+            )
+            let omni_ptr_mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel)
+            let ptr_down_now = ws.omnibox_ptr_down
+            v.on_input_masked(omni_ptr_mask) { move ev =>
+                match ev.kind {
+                    ui.InputKind.Down { button, clicks } => if button is ui.Button.Left {
+                        ui.Reply.Send(UiMsg.OmniboxPointerDown {
+                            x: ev.x, rect_w: ev.rect.w, clicks, shift: ev.mods.shift, time_ns: ev.time_ns
+                        })
+                    } else { ui.Reply.Pass }
+                    ui.InputKind.Move => if ptr_down_now {
+                        ui.Reply.Send(UiMsg.OmniboxPointerMove { x: ev.x, rect_w: ev.rect.w })
+                    } else { ui.Reply.Pass }
+                    ui.InputKind.Up { button } => if button is ui.Button.Left {
+                        ui.Reply.Send(UiMsg.OmniboxPointerUp { x: ev.x, rect_w: ev.rect.w })
+                    } else { ui.Reply.Pass }
+                    ui.InputKind.Cancel => ui.Reply.Send(UiMsg.OmniboxPointerCancel)
+                    _ => ui.Reply.Pass
+                }
+            }
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, UiMsg.SubmitOmnibox)
+            v.on_key(ui.KeyIn.Escape, ui.Mods {}, UiMsg.CancelOmnibox)
+            v.on_key(ui.KeyIn.Down, ui.Mods {}, UiMsg.OmniboxNavSuggestion { delta: 1i64 })
+            v.on_key(ui.KeyIn.Up, ui.Mods {}, UiMsg.OmniboxNavSuggestion { delta: -1i64 })
+            v.on_key(ui.KeyIn.Tab, ui.Mods {}, UiMsg.OmniboxAcceptInline)
+            if ws.omnibox_dirty && !ws.inline_completion.is_empty() {
+                let inline_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    color: .Some(txt_muted)
+                    border_w: 1.0
+                    border: .Some(rgba_to_ui(pal.border))
+                    radius: 5.0
+                    pad: ui.Insets.xy(6.0, 2.0)
+                    font: ui.Font { size_pt: 10.5 }
+                })
+                v.button_styled("omni_inline", "Tab: ${truncate_label(ws.inline_completion, 22u64)}", inline_st, UiMsg.OmniboxAcceptInline)
+            }
+            if ws.active_zoom_pct != 100u32 {
+                v.button_styled("zoom_btn", "${ws.active_zoom_pct}%", shield_pill_st, UiMsg.ZoomReset)
+            }
+            let star_img = if ws.active_is_bookmarked { ws.ui_icons.star_on } else { ws.ui_icons.star_off }
+            let star_fb = if ws.active_is_bookmarked { "★" } else { "☆" }
+            let star_col = if ws.active_is_bookmarked { rgba_to_ui(pal.accent) } else { txt_muted }
+            draw_icon_btn("btn_bookmark", 30.0, 30.0, star_img, 26.0, star_fb, star_col, star_btn_st, UiMsg.ToggleBookmark, mut v)
+        }
+
+        // Brave-style standalone Shields V4 emblem button right outside omnibox (no numeric badge)
+        let sh_img = active_shield_img(ws)
+        let sh_fb_st = v.style(ui.Style {
+            color: .Some(shield_col)
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_BOLD }
+        })
+        v.row("btn_shields", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: shield_btn_st }) { mut v =>
+            v.on_click(UiMsg.ToggleDrawer { drawer: core.DrawerKind.Shields })
+            if !sh_img.is_none() {
+                v.image("sh_ic", ui.Size { w: 38.0, h: 38.0 }, sh_img)
+            } else {
+                v.text("sh_ic_fb", "A", sh_fb_st)
+            }
+        }
+
+        v.row("tb_spacer_r", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+
+        let active_dls: u64 = 0u64
+        for di in 0..ws.downloads.len() {
+            if ws.downloads[di].state is core.DownloadState.InProgress {
+                active_dls += 1u64
+            }
+        }
+        let dl_st = if active_dls > 0u64 {
+            dl_active_st
+        } else if ws.drawer is core.DrawerKind.Downloads {
+            icon_btn_active_st
+        } else {
+            icon_btn_st
+        }
+        draw_icon_btn("btn_downloads", 38.0, 38.0, ws.ui_icons.download, 34.0, "↓", if active_dls > 0u64 { rgba_to_ui(pal.accent) } else { txt_primary }, dl_st, UiMsg.ToggleDrawer { drawer: core.DrawerKind.Downloads }, mut v)
+        draw_icon_btn("btn_menu", 38.0, 38.0, ws.ui_icons.menu, 34.0, "≡", txt_primary, if ws.drawer is core.DrawerKind.Menu { icon_btn_active_st } else { icon_btn_st }, UiMsg.ToggleDrawer { drawer: core.DrawerKind.Menu }, mut v)
+    }
+    v.row("toolbar_prog", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: if ws.active_loading { prog_on_st } else { prog_off_st } }) { mut _v => () }
+}
+
+priv fn draw_bookmarks_bar(ws: WindowViewState, pal: core.ThemePalette, mut v: ui.View<UiMsg>) {
+    if !ws.bookmarks_bar_open { return }
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.toolbar_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.border))
+        pad: ui.Insets.xy(8.0, 2.0)
+    })
+    let item_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.surface_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        color: .Some(rgba_to_ui(pal.text_primary))
+        radius: 5.0
+        pad: ui.Insets.xy(8.0, 3.0)
+        font: ui.Font { size_pt: 11.0 }
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_muted))
+        font: ui.Font { size_pt: 11.0 }
+    })
+    v.row("bookmarks_bar", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0, style: bar_st }) { mut v =>
+        v.row("bm_items", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            if ws.bookmarks.is_empty() {
+                v.text("bm_empty", "Barra de favoritos vazia (Ctrl+D para adicionar)", muted_st)
+            } else {
+                let lim = if ws.bookmarks.len() > 10u64 { 10u64 } else { ws.bookmarks.len() }
+                for i in 0..lim {
+                    let bm = ws.bookmarks[i]
+                    let lbl = truncate_label(if bm.title.is_empty() { bm.url } else { bm.title }, 18u64)
+                    v.button_styled("bmb_${i}", lbl, item_st, UiMsg.OpenQuickUrl { url: bm.url.clone() })
+                }
+            }
+        }
+        v.button_styled("bm_bar_cls", "x", item_st, UiMsg.ToggleBookmarksBar)
+    }
+}
+
+priv fn draw_findbar(ws: WindowViewState, pal: core.ThemePalette, mut v: ui.View<UiMsg>) {
+    if !ws.find_open { return }
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.panel_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.border))
+        pad: ui.Insets.xy(10.0, 4.0)
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.omnibox_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.omnibox_border))
+        color: .Some(rgba_to_ui(pal.text_primary))
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 3.0)
+        font: ui.Font { size_pt: 12.0 }
+    })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.surface_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 5.0
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_muted))
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
+    })
+    let txt_primary = rgba_to_ui(pal.text_primary)
+    v.row("findbar", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 6.0, style: bar_st }) { mut v =>
+        draw_icon("find_ic", ws.ui_icons.search, 16.0, "⌕", rgba_to_ui(pal.text_muted), mut v)
+        v.text("find_lbl", "Buscar:", lbl_st)
+        v.field(
+            "find_input",
+            "Digite o texto na página...",
+            ws.find_query,
+            ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 24.0 }, style: field_st },
+            { move text => UiMsg.FindQueryEdit { text } },
+        )
+        v.on_key(ui.KeyIn.Enter, ui.Mods {}, UiMsg.FindNext)
+        v.on_key(ui.KeyIn.Enter, ui.Mods { shift: true }, UiMsg.FindPrev)
+        v.on_key(ui.KeyIn.Escape, ui.Mods {}, UiMsg.CloseFindBar)
+        draw_icon_btn("find_prev", 26.0, 24.0, ws.ui_icons.arrow_up, 14.0, "↑", txt_primary, btn_st, UiMsg.FindPrev, mut v)
+        draw_icon_btn("find_next", 26.0, 24.0, ws.ui_icons.arrow_down, 14.0, "↓", txt_primary, btn_st, UiMsg.FindNext, mut v)
+        draw_icon_btn("find_close", 26.0, 24.0, ws.ui_icons.close, 14.0, "×", txt_primary, btn_st, UiMsg.CloseFindBar, mut v)
+    }
+}
+
+priv fn draw_suggestions(ws: WindowViewState, pal: core.ThemePalette, mut v: ui.View<UiMsg>) {
+    if ws.suggestions.is_empty() || !ws.omnibox_dirty { return }
+    let box_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.panel_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.border))
+        pad: ui.Insets.xy(12.0, 4.0)
+    })
+    let row_st = v.style(ui.Style {
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 5.0
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    let row_sel_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.tab_active_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.accent))
+        radius: 5.0
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    let tag_fav_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.accent))
+        font: ui.Font { size_pt: 10.5, face: ui.FACE_BOLD }
+    })
+    let tag_hist_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_muted))
+        font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD }
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_primary))
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD }
+    })
+    let url_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_muted))
+        font: ui.Font { size_pt: 11.0 }
+    })
+    v.col("suggestions", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: box_st }) { mut v =>
+        let limit = if ws.suggestions.len() > 5u64 { 5u64 } else { ws.suggestions.len() }
+        for i in 0..limit {
+            let sg = ws.suggestions[i]
+            let is_sel = i.to_i64() == ws.suggestion_idx
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, gap: 8.0, style: if is_sel { row_sel_st } else { row_st } }) { mut v =>
+                v.on_click(UiMsg.PickSuggestion { url: sg.url.clone() })
+                if sg.kind is core.SuggestionKind.Bookmark {
+                    v.text("k", "[Fav]", tag_fav_st)
+                } else if sg.kind is core.SuggestionKind.History {
+                    v.text("k", "[Hist]", tag_hist_st)
+                }
+                v.text("t", truncate_label(sg.title, 34u64), title_st)
+                v.text("u", truncate_label(sg.url, 52u64), url_st)
+            }
+        }
+    }
+}
+
+priv fn draw_sidebar(ws: WindowViewState, pal: core.ThemePalette, mut v: ui.View<UiMsg>) {
+    let side_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.panel_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.border))
+        pad: ui.Insets.all(10.0)
+    })
+    let txt_primary = rgba_to_ui(pal.text_primary)
+    let txt_muted = rgba_to_ui(pal.text_muted)
+    let txt_on_accent = rgba_to_ui(pal.text_on_accent)
+    let tab_on_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.accent))
+        color: .Some(txt_on_accent)
+        radius: 5.0
+        pad: ui.Insets.xy(8.0, 4.0)
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
+    })
+    let tab_off_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.surface_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        color: .Some(txt_muted)
+        radius: 5.0
+        pad: ui.Insets.xy(8.0, 4.0)
+        font: ui.Font { size_pt: 11.0 }
+    })
+    let item_st = v.style(ui.Style {
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        radius: 5.0
+        pad: ui.Insets.xy(8.0, 5.0)
+    })
+    let title_st = v.style(ui.Style { color: .Some(txt_primary), font: ui.Font { size_pt: 12.0 } })
+    let sub_st = v.style(ui.Style { color: .Some(txt_muted), font: ui.Font { size_pt: 11.0 } })
+    let mini_btn_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.surface_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        color: .Some(txt_muted)
+        radius: 4.0
+        pad: ui.Insets.xy(5.0, 2.0)
+        font: ui.Font { size_pt: 10.0 }
+    })
+
+    v.col("sidebar_pane", ui.Box { w: .Fixed { pt: SIDEBAR_WIDTH_PT }, h: .Fill, gap: 8.0, style: side_st }) { mut v =>
+        v.row("side_tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.button_styled("sb_bm", "Favoritos",
+                if ws.sidebar_tab is core.SidebarTab.Bookmarks { tab_on_st } else { tab_off_st },
+                UiMsg.SetSidebarTab { tab: core.SidebarTab.Bookmarks })
+            v.button_styled("sb_hist", "Histórico",
+                if ws.sidebar_tab is core.SidebarTab.History { tab_on_st } else { tab_off_st },
+                UiMsg.SetSidebarTab { tab: core.SidebarTab.History })
+            v.button_styled("sb_tabs", "Abas",
+                if ws.sidebar_tab is core.SidebarTab.Tabs { tab_on_st } else { tab_off_st },
+                UiMsg.SetSidebarTab { tab: core.SidebarTab.Tabs })
+        }
+
+        v.scroll("side_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+            match ws.sidebar_tab {
+                core.SidebarTab.Bookmarks => {
+                    if ws.bookmarks.is_empty() {
+                        v.text("empty_bm", "Nenhum favorito salvo.", sub_st)
+                    } else {
+                        for i in 0..ws.bookmarks.len() {
+                            let bm = ws.bookmarks[i]
+                            v.row("bm_row_${i}", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 4.0, style: item_st }) { mut v =>
+                                v.on_click(UiMsg.OpenQuickUrl { url: bm.url.clone() })
+                                v.text("bm_t", truncate_label(bm.title, 24u64), title_st)
+                                draw_icon_btn("bm_del", 22.0, 22.0, ws.ui_icons.close, 14.0, "×", txt_muted, mini_btn_st, UiMsg.RemoveBookmark { url: bm.url.clone() }, mut v)
+                            }
+                        }
+                    }
+                }
+                core.SidebarTab.History => {
+                    v.row("hist_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("h_lbl", "Recentes", sub_st)
+                        v.button_styled("h_clr", "Limpar", mini_btn_st, UiMsg.ClearHistory)
+                    }
+                    if ws.recent_history.is_empty() {
+                        v.text("empty_h", "Histórico vazio.", sub_st)
+                    } else {
+                        for i in 0..ws.recent_history.len() {
+                            let h = ws.recent_history[i]
+                            v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: item_st }) { mut v =>
+                                v.on_click(UiMsg.OpenQuickUrl { url: h.url.clone() })
+                                v.text("ht", truncate_label(if h.title.is_empty() { h.url } else { h.title }, 28u64), title_st)
+                                v.text("hu", truncate_label(h.url, 32u64), sub_st)
+                            }
+                        }
+                    }
+                }
+                core.SidebarTab.Tabs => {
+                    let hdr_icon_st = v.style(ui.Style {
+                        bg: .Some(rgba_to_ui(pal.surface_bg))
+                        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                        radius: 5.0
+                    })
+                    v.row("st_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("st_hlbl", "Abas", sub_st)
+                        draw_icon_btn("btn_sb_new_group", 32.0, 30.0, ws.ui_icons.group, 26.0, "+", txt_muted, hdr_icon_st, UiMsg.CreateTabGroup { tab_id: ws.active_tab_id }, mut v)
+                    }
+                    for gi in 0u64..ws.tab_groups.len() {
+                        let g = ws.tab_groups[gi]
+                        let gcol = group_color_ui(g.color, pal)
+                        let grp_hdr_st = v.style(ui.Style {
+                            bg: .Some(rgba_to_ui(pal.surface_bg))
+                            border_w: 1.0
+                            border: .Some(gcol)
+                            radius: 6.0
+                            pad: ui.Insets.xy(7.0, 4.0)
+                        })
+                        let dot_st = v.style(ui.Style {
+                            bg: .Some(gcol)
+                            color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
+                            radius: 6.0
+                            pad: ui.Insets.xy(5.0, 1.0)
+                            font: ui.Font { size_pt: 9.0, face: ui.FACE_BOLD }
+                        })
+                        let grp_lbl_st = v.style(ui.Style {
+                            color: .Some(gcol)
+                            font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
+                        })
+                        let chev_img = if g.collapsed { ws.ui_icons.chevron_right } else { ws.ui_icons.chevron_down }
+                        let chev_fb = if g.collapsed { ">" } else { "v" }
+                        v.row("grp_${g.id}", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 4.0, style: grp_hdr_st }) { mut v =>
+                            v.on_click(UiMsg.ToggleGroupCollapsed { group_id: g.id })
+                            v.row("sg_l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                                v.button_styled("dot", " ", dot_st, UiMsg.CycleGroupColor { group_id: g.id })
+                                draw_icon("gc", chev_img, 12.0, chev_fb, gcol, mut v)
+                                v.text("tit", truncate_label(g.title, 16u64), grp_lbl_st)
+                            }
+                            draw_icon_btn("grp_close_${g.id}", 20.0, 20.0, ws.ui_icons.close, 12.0, "×", txt_muted, mini_btn_st, UiMsg.UngroupTabGroup { group_id: g.id }, mut v)
+                        }
+                        for ti in 0u64..ws.tabs.len() {
+                            let t = ws.tabs[ti]
+                            if t.group_id == g.id && (!g.collapsed || t.id == ws.active_tab_id) {
+                                draw_sidebar_tab_row("sb_tab_${t.id}", t, ws, pal, .Some(gcol), mut v)
+                            }
+                        }
+                    }
+                    for ti in 0u64..ws.tabs.len() {
+                        let t = ws.tabs[ti]
+                        if t.group_id == 0u64 {
+                            draw_sidebar_tab_row("sb_tab_${t.id}", t, ws, pal, .None, mut v)
+                        }
+                    }
+                }
+            }
+        }
+
+        if ws.sidebar_tab is core.SidebarTab.Tabs {
+            let act_bar_st = v.style(ui.Style {
+                bg: .Some(rgba_to_ui(pal.surface_bg))
+                border_w: 1.0
+                border: .Some(rgba_to_ui(pal.border))
+                radius: 6.0
+                pad: ui.Insets.xy(4.0, 3.0)
+            })
+            let act_btn_st = v.style(ui.Style {
+                hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                radius: 4.0
+            })
+            let new_tab_bot_st = v.style(ui.Style {
+                bg: .Some(rgba_to_ui(pal.accent))
+                hover_bg: .Some(rgba_to_ui(pal.omnibox_focus_border))
+                border_w: 1.0
+                border: .Some(rgba_to_ui(pal.border))
+                radius: 7.0
+                pad: ui.Insets.xy(10.0, 6.0)
+            })
+            let new_tab_lbl_st = v.style(ui.Style {
+                color: .Some(txt_on_accent)
+                font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD }
+            })
+            let mute_ic = if ws.active_muted { ws.ui_icons.audio_muted } else { ws.ui_icons.audio_on }
+            let mute_fb = if ws.active_muted { "M" } else { "A" }
+            v.row("sb_active_acts", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 2.0, style: act_bar_st }) { mut v =>
+                draw_icon_btn("sb_act_up", 34.0, 32.0, ws.ui_icons.arrow_up, 26.0, "↑", txt_muted, act_btn_st, UiMsg.MoveTab { tab_id: ws.active_tab_id, delta: -1i64 }, mut v)
+                draw_icon_btn("sb_act_down", 34.0, 32.0, ws.ui_icons.arrow_down, 26.0, "↓", txt_muted, act_btn_st, UiMsg.MoveTab { tab_id: ws.active_tab_id, delta: 1i64 }, mut v)
+                draw_icon_btn("sb_act_pin", 34.0, 32.0, ws.ui_icons.pin, 26.0, "P", txt_muted, act_btn_st, UiMsg.TogglePinTab { tab_id: ws.active_tab_id }, mut v)
+                draw_icon_btn("sb_act_group", 34.0, 32.0, ws.ui_icons.group, 26.0, "G", txt_muted, act_btn_st, UiMsg.CycleTabGroup { tab_id: ws.active_tab_id }, mut v)
+                draw_icon_btn("sb_act_mute", 34.0, 32.0, mute_ic, 26.0, mute_fb, if ws.active_muted { rgba_to_ui(pal.accent) } else { txt_muted }, act_btn_st, UiMsg.ToggleMuteTab { tab_id: ws.active_tab_id }, mut v)
+                draw_icon_btn("sb_act_sleep", 34.0, 32.0, ws.ui_icons.sleep, 26.0, "Z", txt_muted, act_btn_st, UiMsg.SleepTab { tab_id: ws.active_tab_id }, mut v)
+            }
+            v.row("btn_sb_new_tab", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, gap: 6.0, style: new_tab_bot_st }) { mut v =>
+                v.on_click(UiMsg.NewTab)
+                draw_icon("ic", ws.ui_icons.new_tab, 26.0, "+", txt_on_accent, mut v)
+                v.text("sb_nt_lbl", "Nova aba", new_tab_lbl_st)
+            }
+        }
+    }
+}
+
+priv fn draw_newtab_page(ws: WindowViewState, pal: core.ThemePalette, mut v: ui.View<UiMsg>) {
+    let page_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.window_bg))
+        pad: ui.Insets.xy(40.0, 36.0)
+    })
+    let logo_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.accent))
+        font: ui.Font { size_pt: 34.0, face: ui.FACE_BOLD }
+    })
+    let subtitle_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_muted))
+        font: ui.Font { size_pt: 12.5 }
+    })
+    let search_wrap_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.omnibox_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.omnibox_border))
+        radius: 12.0
+        pad: ui.Insets.xy(14.0, 8.0)
+    })
+    let search_field_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_primary))
+        font: ui.Font { size_pt: 14.0 }
+    })
+    let go_btn_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.accent))
+        color: .Some(rgba_to_ui(pal.text_on_accent))
+        radius: 7.0
+        pad: ui.Insets.xy(14.0, 6.0)
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD }
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.surface_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.border))
+        radius: 20.0
+        pad: ui.Insets.xy(14.0, 6.0)
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.surface_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.border))
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 12.0)
+    })
+    let card_title_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_primary))
+        font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }
+    })
+    let card_sub_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_muted))
+        font: ui.Font { size_pt: 10.5 }
+    })
+    let stat_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.shields_ok))
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD }
+    })
+    let hd_logo = active_app_icon_hd_img(ws)
+
+    v.col("newtab_root", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: page_st }) { mut v =>
+        v.col("nt_brand", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            if !hd_logo.is_none() {
+                v.image("nt_emblem", ui.Size { w: 56.0, h: 56.0 }, hd_logo)
+            }
+            v.text("nt_logo", if ws.is_private { "Aeven Privada" } else { "Aeven" }, logo_st)
+            v.text("nt_sub", "Busca rápida (${ws.search_engine.display_name()})  •  Bangs: !g  !yt  !gh  !b  !ddg", subtitle_st)
+        }
+
+        v.row("nt_search", ui.Box { w: .Fill, max_w: 560.0, h: .Fixed { pt: 46.0 }, align: .Center, gap: 10.0, style: search_wrap_st }) { mut v =>
+            v.key(ui.KeyIn.Enter, ui.Mods {}, UiMsg.SubmitNewTabSearch)
+            draw_icon("nt_loupe", ws.ui_icons.search, 18.0, "⌕", rgba_to_ui(pal.text_muted), mut v)
+            v.field(
+                "nt_input",
+                "Pesquisar na web ou digitar endereço...",
+                ws.newtab_query,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: search_field_st },
+                { move text => UiMsg.NewTabSearchEdit { text } },
+            )
+            v.button_styled("nt_go", "Ir", go_btn_st, UiMsg.SubmitNewTabSearch)
+        }
+
+        v.row("nt_shields_pill", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0, style: pill_st }) { mut v =>
+            if !ws.shield_img_std.is_none() {
+                v.image("nt_sh_ic", ui.Size { w: 20.0, h: 20.0 }, ws.shield_img_std)
+            }
+            v.text("nt_shields", "Aeven Shields bloqueou ${ws.total_blocked} anúncios e rastreadores nesta sessão", stat_st)
+        }
+
+        v.row("nt_shortcuts", ui.Box { w: .Hug, h: .Hug, gap: 10.0 }) { mut v =>
+            if !ws.bookmarks.is_empty() {
+                let lim = if ws.bookmarks.len() > 5u64 { 5u64 } else { ws.bookmarks.len() }
+                for i in 0..lim {
+                    let bm = ws.bookmarks[i]
+                    let host = shields.extract_host(bm.url)
+                    v.col_ix(i, ui.Box { w: .Fixed { pt: 132.0 }, h: .Hug, align: .Center, gap: 3.0, style: card_st }) { mut v =>
+                        v.on_click(UiMsg.OpenQuickUrl { url: bm.url.clone() })
+                        v.text("t", truncate_label(bm.title, 15u64), card_title_st)
+                        if !host.is_empty() {
+                            v.text("d", truncate_label(host, 18u64), card_sub_st)
+                        }
+                    }
+                }
+            } else {
+                v.col("sc_gh", ui.Box { w: .Fixed { pt: 132.0 }, h: .Hug, align: .Center, gap: 3.0, style: card_st }) { mut v =>
+                    v.on_click(UiMsg.OpenQuickUrl { url: "https://github.com" })
+                    v.text("t", "GitHub", card_title_st)
+                    v.text("d", "github.com", card_sub_st)
+                }
+                v.col("sc_yt", ui.Box { w: .Fixed { pt: 132.0 }, h: .Hug, align: .Center, gap: 3.0, style: card_st }) { mut v =>
+                    v.on_click(UiMsg.OpenQuickUrl { url: "https://www.youtube.com" })
+                    v.text("t", "YouTube", card_title_st)
+                    v.text("d", "youtube.com", card_sub_st)
+                }
+                v.col("sc_wiki", ui.Box { w: .Fixed { pt: 132.0 }, h: .Hug, align: .Center, gap: 3.0, style: card_st }) { mut v =>
+                    v.on_click(UiMsg.OpenQuickUrl { url: "https://www.wikipedia.org" })
+                    v.text("t", "Wikipedia", card_title_st)
+                    v.text("d", "wikipedia.org", card_sub_st)
+                }
+                v.col("sc_ex", ui.Box { w: .Fixed { pt: 132.0 }, h: .Hug, align: .Center, gap: 3.0, style: card_st }) { mut v =>
+                    v.on_click(UiMsg.OpenQuickUrl { url: "https://example.com" })
+                    v.text("t", "Example", card_title_st)
+                    v.text("d", "example.com", card_sub_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_icon_card(
+    key: str,
+    id: core.AppIconId,
+    ws: WindowViewState,
+    icon_on_st: ui.StyleId,
+    icon_off_st: ui.StyleId,
+    lbl_on_st: ui.StyleId,
+    lbl_off_st: ui.StyleId,
+    mut v: ui.View<UiMsg>,
+) {
+    let sel = ws.app_icon == id
+    let img = ws.app_icons.for_id(id)
+    v.col(key, ui.Box { w: .Fixed { pt: 78.0 }, h: .Hug, align: .Center, gap: 4.0, style: if sel { icon_on_st } else { icon_off_st } }) { mut v =>
+        v.on_click(UiMsg.SetAppIcon { icon: id })
+        v.image("img", ui.Size { w: 40.0, h: 40.0 }, img)
+        v.text("lbl", id.display_name(), if sel { lbl_on_st } else { lbl_off_st })
+    }
+}
+
+priv fn draw_menu_item(
+    key: str,
+    icon: ui.ImageId,
+    fallback_ic: str,
+    label: str,
+    shortcut: str,
+    chevron_img: ui.ImageId,
+    ic_col: ui.Color,
+    row_st: ui.StyleId,
+    lbl_st: ui.StyleId,
+    sc_st: ui.StyleId,
+    move msg: UiMsg,
+    mut v: ui.View<UiMsg>,
+) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0, style: row_st }) { mut v =>
+        v.on_click(move msg)
+        v.row("l_grp", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            draw_icon("ic", icon, 26.0, fallback_ic, ic_col, mut v)
+            v.text("l", label, lbl_st)
+        }
+        if shortcut == ">" {
+            draw_icon("chv", chevron_img, 14.0, ">", ic_col, mut v)
+        } else if !shortcut.is_empty() {
+            v.text("s", shortcut, sc_st)
+        }
+    }
+}
+
+priv fn draw_drawer(ws: WindowViewState, pal: core.ThemePalette, mut v: ui.View<UiMsg>) {
+    if ws.drawer is core.DrawerKind.None { return }
+    let pane_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.panel_bg))
+        border_w: 1.0
+        border: .Some(rgba_to_ui(pal.border))
+        pad: ui.Insets.all(14.0)
+    })
+    let hdr_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_primary))
+        font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD }
+    })
+    let sec_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_muted))
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(rgba_to_ui(pal.text_primary))
+        font: ui.Font { size_pt: 12.0 }
+    })
+    let on_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.accent))
+        color: .Some(rgba_to_ui(pal.text_on_accent))
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD }
+    })
+    let off_st = v.style(ui.Style {
+        bg: .Some(rgba_to_ui(pal.surface_bg))
+        hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+        color: .Some(rgba_to_ui(pal.text_primary))
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
+        font: ui.Font { size_pt: 12.0 }
+    })
+
+    v.col("right_drawer", ui.Box { w: .Fixed { pt: DRAWER_WIDTH_PT }, h: .Fill, gap: 12.0, style: pane_st }) { mut v =>
+        match ws.drawer {
+            core.DrawerKind.None => ()
+            core.DrawerKind.Shields => {
+                let txt_muted = rgba_to_ui(pal.text_muted)
+                let note_st = v.style(ui.Style {
+                    color: .Some(txt_muted)
+                    font: ui.Font { size_pt: 10.5 }
+                })
+                let card_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    border_w: 1.0
+                    border: .Some(rgba_to_ui(pal.border))
+                    radius: 8.0
+                    pad: ui.Insets.xy(10.0, 8.0)
+                })
+                let seg_wrap_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    border_w: 1.0
+                    border: .Some(rgba_to_ui(pal.border))
+                    radius: 7.0
+                    pad: ui.Insets.all(3.0)
+                })
+                let seg_on_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.accent))
+                    color: .Some(rgba_to_ui(pal.text_on_accent))
+                    radius: 5.0
+                    pad: ui.Insets.xy(8.0, 5.0)
+                    font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
+                })
+                let seg_off_st = v.style(ui.Style {
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    color: .Some(rgba_to_ui(pal.text_primary))
+                    radius: 5.0
+                    pad: ui.Insets.xy(8.0, 5.0)
+                    font: ui.Font { size_pt: 11.0 }
+                })
+                let mini_btn_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    color: .Some(rgba_to_ui(pal.text_primary))
+                    radius: 4.0
+                    pad: ui.Insets.xy(6.0, 2.0)
+                    font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD }
+                })
+                let allow_btn_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    color: .Some(rgba_to_ui(pal.shields_ok))
+                    radius: 4.0
+                    pad: ui.Insets.xy(6.0, 2.0)
+                    font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD }
+                })
+                let block_btn_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    color: .Some(rgba_to_ui(pal.accent))
+                    radius: 4.0
+                    pad: ui.Insets.xy(6.0, 2.0)
+                    font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD }
+                })
+                let cls_icon_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    radius: 6.0
+                })
+                let sh_hd = active_shield_hd_img(ws)
+                v.row("sh_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("sh_hdr_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        if !sh_hd.is_none() {
+                            v.image("sh_emblem", ui.Size { w: 28.0, h: 28.0 }, sh_hd)
+                        }
+                        v.text("t", "Aeven Shields", hdr_st)
+                    }
+                    draw_icon_btn("cls", 26.0, 26.0, ws.ui_icons.close, 14.0, "×", txt_muted, cls_icon_st, UiMsg.CloseDrawers, mut v)
+                }
+                let sh_cnt_st = v.style(ui.Style {
+                    color: .Some(rgba_to_ui(if ws.active_blocked > 0u64 { pal.accent } else { pal.text_muted }))
+                    font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD }
+                })
+                let host_disp = if ws.active_host.is_empty() { "Página interna" } else { ws.active_host }
+                v.col("sh_summary", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: card_st }) { mut v =>
+                    v.text("sh_host", "Site: ${truncate_label(host_disp, 28u64)}", txt_st)
+                    v.text("sh_cnt", "Bloqueados nesta aba: ${ws.active_blocked}", sh_cnt_st)
+                }
+                v.text("sh_lvl_lbl", "Nível de proteção para este site:", sec_st)
+                v.row("sh_lvls", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, gap: 4.0, style: seg_wrap_st }) { mut v =>
+                    v.button_styled("lvl_off", "Desligado",
+                        if ws.active_shield_level is shields.ShieldLevel.Off { seg_on_st } else { seg_off_st },
+                        UiMsg.SetSiteShield { level: shields.ShieldLevel.Off })
+                    v.button_styled("lvl_std", "Padrão",
+                        if ws.active_shield_level is shields.ShieldLevel.Standard { seg_on_st } else { seg_off_st },
+                        UiMsg.SetSiteShield { level: shields.ShieldLevel.Standard })
+                    v.button_styled("lvl_agg", "Agressivo",
+                        if ws.active_shield_level is shields.ShieldLevel.Aggressive { seg_on_st } else { seg_off_st },
+                        UiMsg.SetSiteShield { level: shields.ShieldLevel.Aggressive })
+                }
+                v.col("sh_lists_box", ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: card_st }) { mut v =>
+                    v.text("sh_lists_hdr", "Listas de filtros", sec_st)
+                    v.text("sh_rules_cnt", "Regras ativas: ${ws.shields_total_rules}", txt_st)
+                    let src_lbl = if ws.shields_loaded_sources >= 3u64 {
+                        "EasyList + EasyPrivacy em disco"
+                    } else {
+                        "Lista embutida (clique para baixar)"
+                    }
+                    v.text("sh_src_lbl", src_lbl, note_st)
+                    let upd_lbl = if ws.shields_updating { "Atualizando..." } else { "Atualizar listas" }
+                    v.button_styled("sh_upd_btn", upd_lbl, if ws.shields_updating { off_st } else { on_st }, UiMsg.UpdateShieldLists)
+                    if !ws.shields_status_msg.is_empty() {
+                        v.text("sh_upd_msg", ws.shields_status_msg, note_st)
+                    }
+                }
+                v.text("sh_list_lbl", "Domínios bloqueados nesta aba:", sec_st)
+                v.scroll("sh_scroll", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+                    if ws.active_blocked_entries.is_empty() {
+                        v.text("sh_none", "Nenhum rastreador bloqueado nesta aba.", sec_st)
+                    } else {
+                        for i in 0..ws.active_blocked_entries.len() {
+                            let entry = ws.active_blocked_entries[i]
+                            v.row("be_${i}", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 6.0 }) { mut v =>
+                                v.row("h_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                                    v.text("h", "${truncate_label(entry.host, 17u64)} (${entry.count})", txt_st)
+                                }
+                                v.button_styled("allow", "Permitir", mini_btn_st, UiMsg.SetDomainOverride {
+                                    host: entry.host.clone()
+                                    action: "allow"
+                                })
+                            }
+                        }
+                    }
+                    if !ws.domain_overrides.is_empty() {
+                        v.text("sh_ov_hdr", "Regras personalizadas:", sec_st)
+                        for i in 0..ws.domain_overrides.len() {
+                            let rule = ws.domain_overrides[i]
+                            let is_allow = rule.action == "allow"
+                            let next_act = if is_allow { "block" } else { "allow" }
+                            let act_lbl = if is_allow { "Permitir" } else { "Bloquear" }
+                            v.row("ov_${i}", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 4.0 }) { mut v =>
+                                v.row("h_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                                    v.text("h", truncate_label(rule.host, 15u64), txt_st)
+                                }
+                                v.row("acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                                    v.button_styled("tog", act_lbl, if is_allow { allow_btn_st } else { block_btn_st }, UiMsg.SetDomainOverride {
+                                        host: rule.host.clone()
+                                        action: next_act
+                                    })
+                                    draw_icon_btn("del", 22.0, 22.0, ws.ui_icons.close, 12.0, "×", txt_muted, mini_btn_st, UiMsg.SetDomainOverride {
+                                        host: rule.host.clone()
+                                        action: "default"
+                                    }, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            core.DrawerKind.Settings => {
+                let txt_muted = rgba_to_ui(pal.text_muted)
+                let card_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    border_w: 1.0
+                    border: .Some(rgba_to_ui(pal.border))
+                    radius: 8.0
+                    pad: ui.Insets.all(10.0)
+                })
+                let icon_on_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.tab_active_bg))
+                    border_w: 2.0
+                    border: .Some(rgba_to_ui(pal.accent))
+                    radius: 8.0
+                    pad: ui.Insets.xy(4.0, 7.0)
+                })
+                let icon_off_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.panel_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    border_w: 1.0
+                    border: .Some(rgba_to_ui(pal.border))
+                    radius: 8.0
+                    pad: ui.Insets.xy(4.0, 7.0)
+                })
+                let icon_lbl_on_st = v.style(ui.Style {
+                    color: .Some(rgba_to_ui(pal.text_primary))
+                    font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD }
+                })
+                let icon_lbl_off_st = v.style(ui.Style {
+                    color: .Some(txt_muted)
+                    font: ui.Font { size_pt: 10.5 }
+                })
+                let note_st = v.style(ui.Style {
+                    color: .Some(txt_muted)
+                    font: ui.Font { size_pt: 10.0 }
+                })
+                let cls_icon_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    radius: 6.0
+                })
+                v.row("cfg_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("cfg_hdr_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 7.0 }) { mut v =>
+                        draw_icon("ic", ws.ui_icons.settings, 18.0, "⚙", rgba_to_ui(pal.accent), mut v)
+                        v.text("t", "Configurações", hdr_st)
+                    }
+                    draw_icon_btn("cls", 26.0, 26.0, ws.ui_icons.close, 14.0, "×", txt_muted, cls_icon_st, UiMsg.CloseDrawers, mut v)
+                }
+                v.scroll("cfg_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+                    // 1. Aparência
+                    v.col("cfg_card_appear", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+                        v.text("th_lbl", "Aparência — Tema", sec_st)
+                        v.row("th_r1", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            v.button_styled("th_bd", "Blood Dark",
+                                if ws.theme is core.ThemeId.BloodDark { on_st } else { off_st },
+                                UiMsg.SetTheme { theme: core.ThemeId.BloodDark })
+                            v.button_styled("th_cd", "Chrome Dark",
+                                if ws.theme is core.ThemeId.ChromeDark { on_st } else { off_st },
+                                UiMsg.SetTheme { theme: core.ThemeId.ChromeDark })
+                        }
+                        v.row("th_r2", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            v.button_styled("th_ob", "OLED Black",
+                                if ws.theme is core.ThemeId.OledBlack { on_st } else { off_st },
+                                UiMsg.SetTheme { theme: core.ThemeId.OledBlack })
+                            v.button_styled("th_lt", "Light",
+                                if ws.theme is core.ThemeId.Light { on_st } else { off_st },
+                                UiMsg.SetTheme { theme: core.ThemeId.Light })
+                        }
+                        let uis_on_st = v.style(ui.Style {
+                            bg: .Some(rgba_to_ui(pal.accent))
+                            color: .Some(rgba_to_ui(pal.text_on_accent))
+                            radius: 6.0
+                            pad: ui.Insets.xy(7.0, 5.0)
+                            font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD }
+                        })
+                        let uis_off_st = v.style(ui.Style {
+                            bg: .Some(rgba_to_ui(pal.panel_bg))
+                            hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                            color: .Some(rgba_to_ui(pal.text_primary))
+                            radius: 6.0
+                            pad: ui.Insets.xy(7.0, 5.0)
+                            font: ui.Font { size_pt: 10.5 }
+                        })
+                        v.text("uis_lbl", "Estilo dos Ícones da Interface", sec_st)
+                        v.row("uis_row", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                            v.button_styled("btn_icon_style_ruby", "Titânio Rubi",
+                                if ws.ui_icon_style is core.UiIconStyle.RubyTitanium { uis_on_st } else { uis_off_st },
+                                UiMsg.SetUiIconStyle { style: core.UiIconStyle.RubyTitanium })
+                            v.button_styled("btn_icon_style_glass", "Vidro & Sangue",
+                                if ws.ui_icon_style is core.UiIconStyle.BloodGlass { uis_on_st } else { uis_off_st },
+                                UiMsg.SetUiIconStyle { style: core.UiIconStyle.BloodGlass })
+                            v.button_styled("btn_icon_style_blade", "Aço Facetado",
+                                if ws.ui_icon_style is core.UiIconStyle.ObsidianBlade { uis_on_st } else { uis_off_st },
+                                UiMsg.SetUiIconStyle { style: core.UiIconStyle.ObsidianBlade })
+                        }
+                    }
+
+                    // 2. Ícone do Aplicativo (Emblema Rubi + todos os 9 preservados)
+                    v.col("cfg_card_icon", ui.Box { w: .Fill, h: .Hug, gap: 7.0, style: card_st }) { mut v =>
+                        v.text("ic_lbl", "Ícone do Aplicativo", sec_st)
+                        v.text("ic_g0", "Destaque", note_st)
+                        v.row("ic_row0", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                            draw_icon_card("ic_emblem_ruby", core.AppIconId.EmblemRuby, ws, icon_on_st, icon_off_st, icon_lbl_on_st, icon_lbl_off_st, mut v)
+                        }
+                        v.text("ic_g1", "Clássicos", note_st)
+                        v.row("ic_row1", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                            draw_icon_card("ic_eclipse", core.AppIconId.Eclipse, ws, icon_on_st, icon_off_st, icon_lbl_on_st, icon_lbl_off_st, mut v)
+                            draw_icon_card("ic_garnet", core.AppIconId.Garnet, ws, icon_on_st, icon_off_st, icon_lbl_on_st, icon_lbl_off_st, mut v)
+                            draw_icon_card("ic_capillary", core.AppIconId.Capillary, ws, icon_on_st, icon_off_st, icon_lbl_on_st, icon_lbl_off_st, mut v)
+                        }
+                        v.text("ic_g2", "Clean", note_st)
+                        v.row("ic_row2", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                            draw_icon_card("ic_ec_clean", core.AppIconId.EclipseClean, ws, icon_on_st, icon_off_st, icon_lbl_on_st, icon_lbl_off_st, mut v)
+                            draw_icon_card("ic_ga_clean", core.AppIconId.GarnetClean, ws, icon_on_st, icon_off_st, icon_lbl_on_st, icon_lbl_off_st, mut v)
+                            draw_icon_card("ic_cp_clean", core.AppIconId.CapillaryClean, ws, icon_on_st, icon_off_st, icon_lbl_on_st, icon_lbl_off_st, mut v)
+                        }
+                        v.text("ic_g3", "Shields V4", note_st)
+                        v.row("ic_row3", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                            draw_icon_card("ic_sh_glass", core.AppIconId.ShieldGlass, ws, icon_on_st, icon_off_st, icon_lbl_on_st, icon_lbl_off_st, mut v)
+                            draw_icon_card("ic_sh_blood", core.AppIconId.ShieldBlood, ws, icon_on_st, icon_off_st, icon_lbl_on_st, icon_lbl_off_st, mut v)
+                            draw_icon_card("ic_sh_crimson", core.AppIconId.ShieldCrimson, ws, icon_on_st, icon_off_st, icon_lbl_on_st, icon_lbl_off_st, mut v)
+                        }
+                        v.text("ic_note", "Aplica na janela e barra de tarefas na hora.", note_st)
+                    }
+
+                    // 3. Navegação & Desempenho
+                    v.col("cfg_card_nav", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+                        v.text("nav_lbl", "Navegação & Desempenho", sec_st)
+                        v.row("nav_toggles", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            v.button_styled("vtabs_btn",
+                                if ws.vertical_tabs { "Abas Verticais: On" } else { "Abas Verticais: Off" },
+                                if ws.vertical_tabs { on_st } else { off_st },
+                                UiMsg.ToggleVerticalTabs)
+                            v.button_styled("bmbar_btn",
+                                if ws.bookmarks_bar_open { "Favoritos: On" } else { "Favoritos: Off" },
+                                if ws.bookmarks_bar_open { on_st } else { off_st },
+                                UiMsg.ToggleBookmarksBar)
+                        }
+                        v.text("se_lbl", "Buscador padrão", note_st)
+                        v.row("se_r1", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            v.button_styled("se_g", "Google",
+                                if ws.search_engine is core.SearchEngine.Google { on_st } else { off_st },
+                                UiMsg.SetSearchEngine { engine: core.SearchEngine.Google })
+                            v.button_styled("se_b", "Brave",
+                                if ws.search_engine is core.SearchEngine.Brave { on_st } else { off_st },
+                                UiMsg.SetSearchEngine { engine: core.SearchEngine.Brave })
+                        }
+                        v.row("se_r2", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            v.button_styled("se_d", "DuckDuckGo",
+                                if ws.search_engine is core.SearchEngine.DuckDuckGo { on_st } else { off_st },
+                                UiMsg.SetSearchEngine { engine: core.SearchEngine.DuckDuckGo })
+                            v.button_styled("se_bg", "Bing",
+                                if ws.search_engine is core.SearchEngine.Bing { on_st } else { off_st },
+                                UiMsg.SetSearchEngine { engine: core.SearchEngine.Bing })
+                        }
+                        v.text("hib_lbl", "Hibernação automática de abas", note_st)
+                        v.row("hib_r", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            v.button_styled("h5", "5m",
+                                if ws.hibernation_minutes == 5u64 { on_st } else { off_st },
+                                UiMsg.SetHibernationMinutes { mins: 5u64 })
+                            v.button_styled("h10", "10m",
+                                if ws.hibernation_minutes == 10u64 { on_st } else { off_st },
+                                UiMsg.SetHibernationMinutes { mins: 10u64 })
+                            v.button_styled("h30", "30m",
+                                if ws.hibernation_minutes == 30u64 { on_st } else { off_st },
+                                UiMsg.SetHibernationMinutes { mins: 30u64 })
+                            v.button_styled("h0", "Desligado",
+                                if ws.hibernation_minutes == 0u64 { on_st } else { off_st },
+                                UiMsg.SetHibernationMinutes { mins: 0u64 })
+                        }
+                    }
+
+                    // 4. Navegador Padrão
+                    v.col("cfg_card_def", ui.Box { w: .Fill, h: .Hug, gap: 7.0, style: card_st }) { mut v =>
+                        v.text("def_lbl", "Navegador Padrão (Windows)", sec_st)
+                        v.text("def_proto_lbl", "Protocolos registrados:", note_st)
+                        v.row("def_protos", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            let p_http = (ws.default_proto_mask & WV_PROTO_HTTP) != 0u32
+                            let p_https = (ws.default_proto_mask & WV_PROTO_HTTPS) != 0u32
+                            let p_html = (ws.default_proto_mask & WV_PROTO_HTML) != 0u32
+                            v.button_styled("dp_http", "HTTP", if p_http { on_st } else { off_st }, UiMsg.ToggleDefaultProto { bit: WV_PROTO_HTTP })
+                            v.button_styled("dp_https", "HTTPS", if p_https { on_st } else { off_st }, UiMsg.ToggleDefaultProto { bit: WV_PROTO_HTTPS })
+                            v.button_styled("dp_html", "HTML", if p_html { on_st } else { off_st }, UiMsg.ToggleDefaultProto { bit: WV_PROTO_HTML })
+                        }
+                        let reg_ok = (ws.default_status_bits & WV_DEF_REG_APP) != 0u32
+                        let http_def = (ws.default_status_bits & WV_DEF_IS_DEF_HTTP) != 0u32
+                        let https_def = (ws.default_status_bits & WV_DEF_IS_DEF_HTTPS) != 0u32
+                        let http_s = if http_def { "Padrão" } else { "Outro" }
+                        let https_s = if https_def { "Padrão" } else { "Outro" }
+                        let reg_s = if reg_ok { "Registrado" } else { "Não registrado" }
+                        let def_ok_st = v.style(ui.Style {
+                            color: .Some(rgba_to_ui(if http_def && https_def { pal.shields_ok } else { pal.text_muted }))
+                            font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
+                        })
+                        v.text("def_stat", "HTTP: ${http_s}  |  HTTPS: ${https_s}", def_ok_st)
+                        v.text("def_reg_stat", "Status Windows: ${reg_s}", note_st)
+                        if !ws.default_status_note.is_empty() {
+                            v.text("def_note", ws.default_status_note, note_st)
+                        }
+                        v.row("def_acts1", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            v.button_styled("def_reg_btn", "Registrar", if !reg_ok { on_st } else { off_st }, UiMsg.RegisterDefaultBrowser)
+                            v.button_styled("def_win_btn", "Apps Padrão (Win)", on_st, UiMsg.OpenWindowsDefaultApps)
+                        }
+                        v.row("def_acts2", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            v.button_styled("def_ref_btn", "Atualizar status", off_st, UiMsg.RefreshDefaultBrowserStatus)
+                            if reg_ok {
+                                v.button_styled("def_unreg_btn", "Remover", off_st, UiMsg.UnregisterDefaultBrowser)
+                            }
+                        }
+                    }
+
+                    v.row("dev_acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                        v.button_styled("dev_btn", "DevTools (F12)", off_st, UiMsg.OpenDevTools)
+                    }
+                }
+            }
+            core.DrawerKind.Menu => {
+                let txt_primary = rgba_to_ui(pal.text_primary)
+                let txt_muted = rgba_to_ui(pal.text_muted)
+                let row_st = v.style(ui.Style {
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    radius: 6.0
+                    pad: ui.Insets.xy(8.0, 5.0)
+                })
+                let lbl_st = v.style(ui.Style {
+                    color: .Some(txt_primary)
+                    font: ui.Font { size_pt: 12.0 }
+                })
+                let sc_st = v.style(ui.Style {
+                    color: .Some(txt_muted)
+                    font: ui.Font { size_pt: 10.5 }
+                })
+                let sep_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.border))
+                })
+                let seg_on_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.accent))
+                    color: .Some(rgba_to_ui(pal.text_on_accent))
+                    radius: 5.0
+                    pad: ui.Insets.xy(8.0, 3.0)
+                    font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD }
+                })
+                let seg_off_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    color: .Some(txt_primary)
+                    radius: 5.0
+                    pad: ui.Insets.xy(8.0, 3.0)
+                    font: ui.Font { size_pt: 10.5 }
+                })
+                let zm_ic_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    radius: 5.0
+                })
+                let cls_icon_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    radius: 6.0
+                })
+                let card_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    border_w: 1.0
+                    border: .Some(rgba_to_ui(pal.border))
+                    radius: 6.0
+                    pad: ui.Insets.xy(10.0, 8.0)
+                })
+                let chv = ws.ui_icons.chevron_right
+
+                v.row("menu_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    let title = if ws.menu_sub == 1u8 {
+                        "Senhas e preenchimento"
+                    } else if ws.menu_sub == 2u8 {
+                        "Mais ferramentas"
+                    } else if ws.menu_sub == 3u8 {
+                        "Extensões"
+                    } else if ws.menu_sub == 4u8 {
+                        "Excluir dados"
+                    } else {
+                        "Menu"
+                    }
+                    v.text("t", title, hdr_st)
+                    draw_icon_btn("cls", 26.0, 26.0, ws.ui_icons.close, 14.0, "×", txt_muted, cls_icon_st, UiMsg.CloseDrawers, mut v)
+                }
+
+                v.scroll("menu_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+                    if ws.menu_sub == 1u8 {
+                        v.button_styled("m_back", "← Voltar", off_st, UiMsg.SetMenuSub { sub: 0u8 })
+                        v.col("pw_mgr", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: card_st }) { mut v =>
+                            v.text("t", "Gerenciador de senhas", lbl_st)
+                            v.text("s", "Cofre local em planejamento (aguardando auditoria de criptografia Blood).", sc_st)
+                        }
+                        v.col("pw_alias", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: card_st }) { mut v =>
+                            v.text("t", "Aliases de e-mail", lbl_st)
+                            v.text("s", "Em breve.", sc_st)
+                        }
+                        v.col("pw_contact", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: card_st }) { mut v =>
+                            v.text("t", "Dados de contato", lbl_st)
+                            v.text("s", "Em breve.", sc_st)
+                        }
+                        v.text("pw_note", "Pagamentos foi mantido fora por segurança enquanto Blood não passa por auditoria.", sc_st)
+                    } else if ws.menu_sub == 2u8 {
+                        v.button_styled("m_back", "← Voltar", off_st, UiMsg.SetMenuSub { sub: 0u8 })
+                        draw_menu_item("mt_bmbar", ws.ui_icons.star_on, "★",
+                            if ws.bookmarks_bar_open { "Ocultar barra de favoritos" } else { "Mostrar barra de favoritos" },
+                            "Ctrl+Shift+B", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.ToggleBookmarksBar, mut v)
+                        draw_menu_item("mt_dev", ws.ui_icons.devtools, "</>", "Ferramentas do desenvolvedor", "F12", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.OpenDevTools, mut v)
+                        draw_menu_item("mt_reopen", ws.ui_icons.history, "↺", "Reabrir aba fechada", "Ctrl+Shift+T", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.ReopenClosedTab, mut v)
+                    } else if ws.menu_sub == 3u8 {
+                        v.button_styled("m_back", "← Voltar", off_st, UiMsg.SetMenuSub { sub: 0u8 })
+                        v.col("ext_card", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: card_st }) { mut v =>
+                            v.text("t", "Extensões no Aeven", lbl_st)
+                            v.text("s", "Suporte a extensões está no roadmap. O bloqueio de anúncios e rastreadores já roda nativamente no Aeven Shields.", sc_st)
+                        }
+                    } else if ws.menu_sub == 4u8 {
+                        v.button_styled("m_back", "← Voltar", off_st, UiMsg.SetMenuSub { sub: 0u8 })
+                        v.text("clr_desc", "Escolha os dados locais que deseja remover:", sc_st)
+                        v.button_styled("clr_hist_btn", "Limpar histórico de navegação", off_st, UiMsg.ClearHistory)
+                        v.button_styled("clr_dl_btn", "Limpar lista de downloads", off_st, UiMsg.ClearDownloads)
+                    } else {
+                        draw_menu_item("m_new_tab", ws.ui_icons.new_tab, "+", "Nova aba", "Ctrl+T", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.NewTab, mut v)
+                        draw_menu_item("m_new_win", ws.ui_icons.globe, "□", "Nova janela", "Ctrl+N", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.NewWindow, mut v)
+                        draw_menu_item("m_new_priv", ws.ui_icons.private_mask, "◉", "Nova janela privada", "Ctrl+Shift+N", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.NewPrivateWindow, mut v)
+
+                        v.row("m_sep1", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep_st }) { mut _v => () }
+                        v.row("m_sidebar_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 4.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                            v.row("l_grp", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                                draw_icon("ic", ws.ui_icons.sidebar, 26.0, "≡", txt_muted, mut v)
+                                v.text("l", "Barra lateral", lbl_st)
+                            }
+                            v.row("sb_segs", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                                v.button_styled("sb_on", "Ativado", if ws.sidebar_open { seg_on_st } else { seg_off_st }, UiMsg.SetSidebarOpen { open: true })
+                                v.button_styled("sb_off", "Ocultar", if !ws.sidebar_open { seg_on_st } else { seg_off_st }, UiMsg.SetSidebarOpen { open: false })
+                            }
+                        }
+
+                        v.row("m_sep2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep_st }) { mut _v => () }
+                        draw_menu_item("m_pass", ws.ui_icons.lock, "🔒", "Senhas e preenchimento", ">", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.SetMenuSub { sub: 1u8 }, mut v)
+                        draw_menu_item("m_hist", ws.ui_icons.history, "↺", "Histórico", "Ctrl+H", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.OpenSidebarTabAndCloseDrawer { tab: core.SidebarTab.History }, mut v)
+                        draw_menu_item("m_bm", ws.ui_icons.star_on, "★", "Favoritos e listas", "Ctrl+Shift+O", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.OpenSidebarTabAndCloseDrawer { tab: core.SidebarTab.Bookmarks }, mut v)
+                        draw_menu_item("m_dl", ws.ui_icons.download, "↓", "Downloads", "Ctrl+J", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.ToggleDrawer { drawer: core.DrawerKind.Downloads }, mut v)
+                        draw_menu_item("m_ext", ws.ui_icons.group, "⊞", "Extensões", ">", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.SetMenuSub { sub: 3u8 }, mut v)
+                        draw_menu_item("m_clr", ws.ui_icons.trash, "🗑", "Excluir dados de navegação...", "Ctrl+Shift+Del", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.SetMenuSub { sub: 4u8 }, mut v)
+
+                        v.row("m_sep3", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep_st }) { mut _v => () }
+                        v.row("m_zoom_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 4.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                            v.text("l", "Zoom", lbl_st)
+                            v.row("zm_acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                                draw_icon_btn("zm_out", 30.0, 28.0, ws.ui_icons.zoom_out, 24.0, "-", txt_primary, zm_ic_st, UiMsg.ZoomOut, mut v)
+                                v.button_styled("zm_rst", "${ws.active_zoom_pct}%", seg_off_st, UiMsg.ZoomReset)
+                                draw_icon_btn("zm_in", 30.0, 28.0, ws.ui_icons.zoom_in, 24.0, "+", txt_primary, zm_ic_st, UiMsg.ZoomIn, mut v)
+                            }
+                        }
+
+                        v.row("m_sep4", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep_st }) { mut _v => () }
+                        draw_menu_item("m_print", ws.ui_icons.print, "⎙", "Imprimir...", "Ctrl+P", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.PrintPage, mut v)
+                        draw_menu_item("m_find", ws.ui_icons.search, "⌕", "Localizar na página", "Ctrl+F", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.OpenFindBar, mut v)
+                        draw_menu_item("m_more", ws.ui_icons.devtools, "</>", "Mais ferramentas", ">", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.SetMenuSub { sub: 2u8 }, mut v)
+
+                        v.row("m_sep5", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep_st }) { mut _v => () }
+                        draw_menu_item("m_cfg", ws.ui_icons.settings, "⚙", "Configurações", "Ctrl+,", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.ToggleDrawer { drawer: core.DrawerKind.Settings }, mut v)
+                        draw_menu_item("m_quit", ws.ui_icons.close, "×", "Sair", "", chv, txt_muted, row_st, lbl_st, sc_st, UiMsg.Quit, mut v)
+                    }
+                }
+            }
+            core.DrawerKind.Downloads => {
+                let txt_muted = rgba_to_ui(pal.text_muted)
+                let txt_primary = rgba_to_ui(pal.text_primary)
+                let dl_card_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    border_w: 1.0
+                    border: .Some(rgba_to_ui(pal.border))
+                    radius: 7.0
+                    pad: ui.Insets.xy(10.0, 8.0)
+                })
+                let prog_track_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.border))
+                    radius: 2.0
+                    clip_children: true
+                })
+                let prog_fill_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.accent))
+                    radius: 2.0
+                })
+                let mini_btn_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.panel_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    color: .Some(txt_primary)
+                    radius: 5.0
+                    pad: ui.Insets.xy(7.0, 3.0)
+                    font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD }
+                })
+                let ic_act_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.panel_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    radius: 5.0
+                })
+                let cls_icon_st = v.style(ui.Style {
+                    bg: .Some(rgba_to_ui(pal.surface_bg))
+                    hover_bg: .Some(rgba_to_ui(pal.tab_hover_bg))
+                    radius: 6.0
+                })
+                v.row("dl_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("dl_hdr_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 7.0 }) { mut v =>
+                        draw_icon("ic", ws.ui_icons.download, 18.0, "↓", rgba_to_ui(pal.accent), mut v)
+                        v.text("t", "Downloads", hdr_st)
+                    }
+                    v.row("dl_hdr_acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                        draw_icon_btn("dl_clr", 26.0, 26.0, ws.ui_icons.trash, 14.0, "🗑", txt_muted, cls_icon_st, UiMsg.ClearDownloads, mut v)
+                        draw_icon_btn("cls", 26.0, 26.0, ws.ui_icons.close, 14.0, "×", txt_muted, cls_icon_st, UiMsg.CloseDrawers, mut v)
+                    }
+                }
+                v.scroll("dl_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                    if ws.downloads.is_empty() {
+                        v.text("dl_none", "Nenhum download registrado.", sec_st)
+                    } else {
+                        for i in 0..ws.downloads.len() {
+                            let dl = ws.downloads[i]
+                            let pct = core.download_percent(dl.received_bytes, dl.total_bytes)
+                            let status_txt: str = match dl.state {
+                                core.DownloadState.InProgress => {
+                                    let rec = core.format_bytes(dl.received_bytes)
+                                    if dl.total_bytes > 0i64 {
+                                        let tot = core.format_bytes(dl.total_bytes)
+                                        "${pct}% — ${rec} / ${tot}"
+                                    } else {
+                                        "Baixando — ${rec}"
+                                    }
+                                }
+                                core.DownloadState.Completed => "Concluído — ${core.format_bytes(dl.received_bytes)}"
+                                core.DownloadState.Canceled => "Cancelado"
+                                core.DownloadState.Interrupted => "Interrompido"
+                            }
+                            v.col("dl_${i}", ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: dl_card_st }) { mut v =>
+                                v.text("name", truncate_label(dl.file_name, 30u64), txt_st)
+                                v.text("stat", status_txt, sec_st)
+                                if dl.state is core.DownloadState.InProgress {
+                                    let track_w = DRAWER_WIDTH_PT - 48.0
+                                    let raw_w = track_w * (pct.to_f32() / 100.0)
+                                    let fill_w = if raw_w < 8.0 { 8.0 } else if raw_w > track_w { track_w } else { raw_w }
+                                    v.row("prog_bg", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: prog_track_st }) { mut v =>
+                                        v.row("prog_fg", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 4.0 }, style: prog_fill_st }) { mut _v => () }
+                                    }
+                                }
+                                v.row("acts", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                                    match dl.state {
+                                        core.DownloadState.InProgress => {
+                                            if dl.native_id != 0u64 {
+                                                draw_icon_btn("cancel", 24.0, 22.0, ws.ui_icons.close, 13.0, "×", txt_primary, ic_act_st, UiMsg.CancelDownload { native_id: dl.native_id }, mut v)
+                                            }
+                                        }
+                                        core.DownloadState.Completed => {
+                                            if !dl.file_path.is_empty() {
+                                                v.button_styled("open", "Abrir", mini_btn_st, UiMsg.OpenDownloadFile { path: dl.file_path.clone() })
+                                                draw_icon_btn("folder", 24.0, 22.0, ws.ui_icons.folder, 14.0, "📁", txt_primary, ic_act_st, UiMsg.RevealDownloadFile { path: dl.file_path.clone() }, mut v)
+                                            }
+                                        }
+                                        _ => ()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_window(ws: WindowViewState, mut v: ui.View<UiMsg>) {
+    let pal = core.palette_for(ws.theme)
+    let ctrl = ui.Mods { ctrl: true }
+    let ctrl_shift = ui.Mods { ctrl: true, shift: true }
+    let alt = ui.Mods { opt: true }
+
+    v.col("aeven_root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        // Global keyboard shortcuts when Blood UI has focus
+        v.key(ui.KeyIn.Char { ch: 't' }, ctrl, UiMsg.NewTab)
+        v.key(ui.KeyIn.Char { ch: 't' }, ctrl_shift, UiMsg.ReopenClosedTab)
+        v.key(ui.KeyIn.Char { ch: 'w' }, ctrl, UiMsg.CloseTab { tab_id: ws.active_tab_id })
+        v.key(ui.KeyIn.Char { ch: 'l' }, ctrl, UiMsg.FocusOmnibox)
+        v.key(ui.KeyIn.Char { ch: 'd' }, alt, UiMsg.FocusOmnibox)
+        v.key(ui.KeyIn.Char { ch: 'h' }, ctrl, UiMsg.OpenSidebarTabAndCloseDrawer { tab: core.SidebarTab.History })
+        v.key(ui.KeyIn.Char { ch: 'o' }, ctrl_shift, UiMsg.OpenSidebarTabAndCloseDrawer { tab: core.SidebarTab.Bookmarks })
+        v.key(ui.KeyIn.Char { ch: ',' }, ctrl, UiMsg.ToggleDrawer { drawer: core.DrawerKind.Settings })
+        v.key(ui.KeyIn.Delete, ctrl_shift, UiMsg.OpenClearDataMenu)
+        v.key(ui.KeyIn.Char { ch: 'f' }, ctrl, UiMsg.OpenFindBar)
+        v.key(ui.KeyIn.Char { ch: 'r' }, ctrl, UiMsg.ReloadOrStop)
+        v.key(ui.KeyIn.F { n: 5u8 }, ui.Mods {}, UiMsg.ReloadOrStop)
+        v.key(ui.KeyIn.Char { ch: 'n' }, ctrl, UiMsg.NewWindow)
+        v.key(ui.KeyIn.Char { ch: 'n' }, ctrl_shift, UiMsg.NewPrivateWindow)
+        v.key(ui.KeyIn.Char { ch: 'p' }, ctrl, UiMsg.PrintPage)
+        v.key(ui.KeyIn.Char { ch: 'b' }, ctrl, UiMsg.ToggleSidebar)
+        v.key(ui.KeyIn.Char { ch: 'b' }, ctrl_shift, UiMsg.ToggleBookmarksBar)
+        v.key(ui.KeyIn.Char { ch: 'd' }, ctrl, UiMsg.ToggleBookmark)
+        v.key(ui.KeyIn.Char { ch: 'm' }, ctrl, UiMsg.ToggleMuteTab { tab_id: ws.active_tab_id })
+        v.key(ui.KeyIn.Char { ch: 'j' }, ctrl, UiMsg.ToggleDrawer { drawer: core.DrawerKind.Downloads })
+        v.key(ui.KeyIn.Char { ch: '=' }, ctrl, UiMsg.ZoomIn)
+        v.key(ui.KeyIn.Char { ch: '+' }, ctrl, UiMsg.ZoomIn)
+        v.key(ui.KeyIn.Char { ch: '-' }, ctrl, UiMsg.ZoomOut)
+        v.key(ui.KeyIn.Char { ch: '0' }, ctrl, UiMsg.ZoomReset)
+        v.key(ui.KeyIn.Tab, ctrl, UiMsg.CycleTab { delta: 1 })
+        v.key(ui.KeyIn.Tab, ctrl_shift, UiMsg.CycleTab { delta: -1 })
+        v.key(ui.KeyIn.Left, ctrl_shift, UiMsg.MoveTab { tab_id: ws.active_tab_id, delta: -1i64 })
+        v.key(ui.KeyIn.Right, ctrl_shift, UiMsg.MoveTab { tab_id: ws.active_tab_id, delta: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 'g' }, ctrl_shift, UiMsg.CreateTabGroup { tab_id: ws.active_tab_id })
+        v.key(ui.KeyIn.Left, alt, UiMsg.GoBack)
+        v.key(ui.KeyIn.Right, alt, UiMsg.GoForward)
+        v.key(ui.KeyIn.F { n: 12u8 }, ui.Mods {}, UiMsg.OpenDevTools)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, UiMsg.HandleEscape)
+
+        if sidebar_tabs_active(ws) {
+            draw_vertical_titlebar(ws, pal, mut v)
+        } else {
+            draw_tabbar(ws, pal, mut v)
+        }
+        draw_toolbar(ws, pal, mut v)
+        draw_bookmarks_bar(ws, pal, mut v)
+        draw_findbar(ws, pal, mut v)
+        draw_suggestions(ws, pal, mut v)
+
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if ws.sidebar_open {
+                draw_sidebar(ws, pal, mut v)
+            }
+            if core.is_internal_url(ws.active_url) {
+                draw_newtab_page(ws, pal, mut v)
+            } else {
+                v.surface("webview", WEBVIEW_SLOT, .Fill, .Fill)
+            }
+            draw_drawer(ws, pal, mut v)
+        }
+    }
+}
+
+priv fn find_tab_by_id(ws: WindowViewState, tab_id: u64) -> Option<TabSnap> {
+    for i in 0..ws.tabs.len() {
+        if ws.tabs[i].id == tab_id {
+            return .Some(ws.tabs[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn parse_id_suffix(id: str, prefix: str) -> Option<u64> {
+    if !id.starts_with(prefix) || id.len() <= prefix.len() {
+        return .None
+    }
+    let tail = id[prefix.len()..id.len()]
+    let parsed = std.num.parse_u64(tail) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(parsed)
+}
+
+pub fn tooltip_for_id(ws: WindowViewState, id: str) -> Option<(str, str)> {
+    if id == "btn_back" { return .Some(("Voltar", "Alt+←")) }
+    if id == "btn_fwd" { return .Some(("Avançar", "Alt+→")) }
+    if id == "btn_reload" {
+        return .Some((if ws.active_loading { "Parar carregamento" } else { "Recarregar página" }, "Ctrl+R"))
+    }
+    if id == "btn_sidebar" {
+        return .Some((if ws.sidebar_open { "Ocultar barra lateral" } else { "Mostrar barra lateral" }, "Ctrl+B"))
+    }
+    if id == "btn_bookmark" {
+        return .Some((if ws.active_is_bookmarked { "Remover dos favoritos" } else { "Adicionar aos favoritos" }, "Ctrl+D"))
+    }
+    if id == "btn_shields" {
+        let level_pt = match ws.active_shield_level {
+            shields.ShieldLevel.Off => "Desligado"
+            shields.ShieldLevel.Standard => "Padrão"
+            shields.ShieldLevel.Aggressive => "Agressivo"
+        }
+        return .Some(("Aeven Shields — ${level_pt} · ${ws.active_blocked} bloqueados nesta aba", ""))
+    }
+    if id == "btn_downloads" { return .Some(("Downloads", "Ctrl+J")) }
+    if id == "btn_menu" { return .Some(("Menu do Aeven", "")) }
+    if id == "btn_new_tab" || id == "btn_sb_new_tab" { return .Some(("Nova aba", "Ctrl+T")) }
+    if id == "btn_sb_new_group" { return .Some(("Novo grupo de abas", "")) }
+    if id == "btn_tabs_top" { return .Some(("Alternar para abas no topo", "")) }
+    if id == "omni_sec" {
+        let msg = if ws.active_url.starts_with("https://") {
+            "Conexão segura (HTTPS) — abrir Aeven Shields"
+        } else if ws.active_url.starts_with("http://") {
+            "Conexão não segura (HTTP) — abrir Aeven Shields"
+        } else {
+            "Página interna do Aeven"
+        }
+        return .Some((msg, ""))
+    }
+    if id == "omni_inline" { return .Some(("Aceitar sugestão automática", "Tab")) }
+    if id == "zoom_btn" { return .Some(("Zoom atual: ${ws.active_zoom_pct}% — clique para redefinir", "Ctrl+0")) }
+    if id == "bm_bar_cls" { return .Some(("Ocultar barra de favoritos", "Ctrl+Shift+B")) }
+    if id == "sb_bm" { return .Some(("Favoritos salvos", "Ctrl+Shift+O")) }
+    if id == "sb_hist" { return .Some(("Histórico de navegação", "Ctrl+H")) }
+    if id == "sb_tabs" { return .Some(("Abas verticais e grupos", "")) }
+    if id == "h_clr" { return .Some(("Limpar histórico de navegação", "")) }
+    if id == "bm_del" { return .Some(("Remover dos favoritos", "")) }
+    if id == "dot" { return .Some(("Alterar cor do grupo", "")) }
+    if id == "drawer_cls" { return .Some(("Fechar painel", "Esc")) }
+    if id == "lvl_off" { return .Some(("Desativar bloqueio neste site", "")) }
+    if id == "lvl_std" { return .Some(("Bloqueio padrão de anúncios e rastreadores", "")) }
+    if id == "lvl_agg" { return .Some(("Bloqueio agressivo de anúncios e rastreadores", "")) }
+    if id == "sh_upd_btn" { return .Some(("Baixar e atualizar EasyList e EasyPrivacy", "")) }
+    if id == "sh_allow" { return .Some(("Permitir este domínio", "")) }
+    if id == "sh_ov_tog" { return .Some(("Alternar regra entre Permitir e Bloquear", "")) }
+    if id == "sh_ov_del" { return .Some(("Remover regra personalizada", "")) }
+    if id == "dl_clr" { return .Some(("Limpar histórico de downloads", "")) }
+    if id == "dl_cancel" { return .Some(("Cancelar download", "")) }
+    if id == "dl_open" { return .Some(("Abrir arquivo baixado", "")) }
+    if id == "dl_folder" { return .Some(("Mostrar arquivo na pasta", "")) }
+    if id == "btn_icon_style_ruby" { return .Some(("Estilo de ícones: Titânio Rubi", "")) }
+    if id == "btn_icon_style_glass" { return .Some(("Estilo de ícones: Vidro & Sangue", "")) }
+    if id == "btn_icon_style_blade" { return .Some(("Estilo de ícones: Aço Facetado", "")) }
+    if id == "ic_emblem_ruby" { return .Some(("Ícone do app: Emblema Rubi", "")) }
+    if id == "ic_eclipse" { return .Some(("Ícone do app: Eclipse", "")) }
+    if id == "ic_garnet" { return .Some(("Ícone do app: Garnet", "")) }
+    if id == "ic_capillary" { return .Some(("Ícone do app: Capillary", "")) }
+    if id == "ic_ec_clean" { return .Some(("Ícone do app: Eclipse Clean", "")) }
+    if id == "ic_ga_clean" { return .Some(("Ícone do app: Garnet Clean", "")) }
+    if id == "ic_cp_clean" { return .Some(("Ícone do app: Capillary Clean", "")) }
+    if id == "ic_sh_glass" { return .Some(("Ícone do app: V4 Vidro", "")) }
+    if id == "ic_sh_blood" { return .Some(("Ícone do app: V4 Padrão", "")) }
+    if id == "ic_sh_crimson" { return .Some(("Ícone do app: V4 Sangue", "")) }
+    if id == "vtabs_btn" { return .Some(("Alternar abas verticais na barra lateral", "")) }
+    if id == "bmbar_btn" { return .Some(("Mostrar ou ocultar barra de favoritos", "Ctrl+Shift+B")) }
+    if id == "dev_btn" { return .Some(("Abrir ferramentas do desenvolvedor", "F12")) }
+    if id == "zm_out" { return .Some(("Diminuir zoom", "Ctrl+-")) }
+    if id == "zm_rst" { return .Some(("Redefinir zoom para 100%", "Ctrl+0")) }
+    if id == "zm_in" { return .Some(("Aumentar zoom", "Ctrl++")) }
+    if id == "sb_on" { return .Some(("Manter barra lateral visível", "Ctrl+B")) }
+    if id == "sb_off" { return .Some(("Ocultar barra lateral", "Ctrl+B")) }
+    if id == "m_back" { return .Some(("Voltar ao menu principal", "")) }
+    if id == "m_new_tab" { return .Some(("Abrir nova aba", "Ctrl+T")) }
+    if id == "m_new_win" { return .Some(("Abrir nova janela", "Ctrl+N")) }
+    if id == "m_new_priv" { return .Some(("Abrir nova janela privada", "Ctrl+Shift+N")) }
+    if id == "m_hist" { return .Some(("Abrir histórico na barra lateral", "Ctrl+H")) }
+    if id == "m_bm" { return .Some(("Abrir favoritos na barra lateral", "Ctrl+Shift+O")) }
+    if id == "m_dl" { return .Some(("Abrir painel de downloads", "Ctrl+J")) }
+    if id == "m_clr" { return .Some(("Excluir dados de navegação", "Ctrl+Shift+Del")) }
+    if id == "m_print" { return .Some(("Imprimir página atual", "Ctrl+P")) }
+    if id == "m_find" { return .Some(("Localizar texto na página", "Ctrl+F")) }
+    if id == "m_cfg" { return .Some(("Abrir configurações do Aeven", "Ctrl+,")) }
+    if id == "m_quit" { return .Some(("Encerrar o Aeven", "")) }
+    if parse_id_suffix(id, "bmb_") is .Some(bi) {
+        if bi < ws.bookmarks.len() {
+            let bm = ws.bookmarks[bi]
+            let title = if bm.title.is_empty() { bm.url } else { bm.title }
+            return .Some(("${title}\n${bm.url}", ""))
+        }
+    }
+    if id == "sb_act_up" { return .Some(("Mover aba para cima", "")) }
+    if id == "sb_act_down" { return .Some(("Mover aba para baixo", "")) }
+    if id == "sb_act_pin" { return .Some(("Fixar ou desafixar aba", "")) }
+    if id == "sb_act_group" { return .Some(("Mover aba para grupo", "")) }
+    if id == "sb_act_mute" {
+        return .Some((if ws.active_muted { "Desmutar aba ativa" } else { "Mutar aba ativa" }, "Ctrl+M"))
+    }
+    if id == "sb_act_sleep" { return .Some(("Hibernar aba para economizar RAM", "")) }
+    if id == "find_prev" { return .Some(("Ocorrência anterior", "Shift+Enter")) }
+    if id == "find_next" { return .Some(("Próxima ocorrência", "Enter")) }
+    if id == "find_close" { return .Some(("Fechar busca na página", "Esc")) }
+
+    if parse_id_suffix(id, "tab_audio_") is .Some(tid) {
+        if find_tab_by_id(ws, tid) is .Some(t) {
+            return .Some((if t.muted { "Desmutar esta aba" } else { "Mutar esta aba" }, "Ctrl+M"))
+        }
+        return .Some(("Alternar mudo da aba", "Ctrl+M"))
+    }
+    if parse_id_suffix(id, "sb_audio_") is .Some(tid) {
+        if find_tab_by_id(ws, tid) is .Some(t) {
+            return .Some((if t.muted { "Desmutar esta aba" } else { "Mutar esta aba" }, "Ctrl+M"))
+        }
+        return .Some(("Alternar mudo da aba", "Ctrl+M"))
+    }
+    if id.starts_with("tab_close_") || id.starts_with("sb_close_") {
+        return .Some(("Fechar aba", "Ctrl+W"))
+    }
+    if parse_id_suffix(id, "tab_") is .Some(tid) {
+        if find_tab_by_id(ws, tid) is .Some(t) {
+            let title = if t.title.is_empty() { "Nova aba" } else { t.title }
+            return .Some(("${title}\n${t.url}", ""))
+        }
+    }
+    if parse_id_suffix(id, "sb_tab_") is .Some(tid) {
+        if find_tab_by_id(ws, tid) is .Some(t) {
+            let title = if t.title.is_empty() { "Nova aba" } else { t.title }
+            return .Some(("${title}\n${t.url}", ""))
+        }
+    }
+    if id.starts_with("grp_close_") {
+        return .Some(("Desagrupar abas deste grupo", ""))
+    }
+    if id.starts_with("grp_") {
+        return .Some(("Recolher ou expandir grupo", ""))
+    }
+    .None
+}
+
+pub fn resolve_hovered_tooltip(ws: WindowViewState, hovered: ui.Id) -> Option<(str, str)> {
+    if hovered == ui.Id.none() { return .None }
+    let root = ui.key("aeven_root")
+
+    let tb = root.child("toolbar")
+    if hovered == tb.child("btn_back") { return tooltip_for_id(ws, "btn_back") }
+    if hovered == tb.child("btn_fwd") { return tooltip_for_id(ws, "btn_fwd") }
+    if hovered == tb.child("btn_reload") { return tooltip_for_id(ws, "btn_reload") }
+    if hovered == tb.child("btn_sidebar") { return tooltip_for_id(ws, "btn_sidebar") }
+    if hovered == tb.child("btn_shields") { return tooltip_for_id(ws, "btn_shields") }
+    if hovered == tb.child("btn_downloads") { return tooltip_for_id(ws, "btn_downloads") }
+    if hovered == tb.child("btn_menu") { return tooltip_for_id(ws, "btn_menu") }
+
+    let ow = tb.child("omni_wrap")
+    if hovered == ow.child("omni_sec") { return tooltip_for_id(ws, "omni_sec") }
+    if hovered == ow.child("omni_inline") { return tooltip_for_id(ws, "omni_inline") }
+    if hovered == ow.child("zoom_btn") { return tooltip_for_id(ws, "zoom_btn") }
+    if hovered == ow.child("btn_bookmark") { return tooltip_for_id(ws, "btn_bookmark") }
+
+    if ws.bookmarks_bar_open {
+        let bbar = root.child("bookmarks_bar")
+        if hovered == bbar.child("bm_bar_cls") { return tooltip_for_id(ws, "bm_bar_cls") }
+        let items = bbar.child("bm_items")
+        let lim = if ws.bookmarks.len() > 10u64 { 10u64 } else { ws.bookmarks.len() }
+        for bi in 0u64..lim {
+            if hovered == items.child("bmb_${bi}") { return tooltip_for_id(ws, "bmb_${bi}") }
+        }
+    }
+
+    if sidebar_tabs_active(ws) {
+        let vtb = root.child("vtitlebar")
+        if hovered == vtb.child("btn_tabs_top") { return tooltip_for_id(ws, "btn_tabs_top") }
+    } else {
+        let tabbar = root.child("tabbar")
+        if hovered == tabbar.child("btn_new_tab") { return tooltip_for_id(ws, "btn_new_tab") }
+        for gi in 0u64..ws.tab_groups.len() {
+            let gid_num = ws.tab_groups[gi].id
+            let gid = tabbar.child("grp_${gid_num}")
+            if hovered == gid { return tooltip_for_id(ws, "grp_${gid_num}") }
+            if hovered == gid.child("grp_close_${gid_num}") { return tooltip_for_id(ws, "grp_close_${gid_num}") }
+        }
+        for ti in 0u64..ws.tabs.len() {
+            let tid_num = ws.tabs[ti].id
+            let tid = tabbar.child("tab_${tid_num}")
+            if hovered == tid { return tooltip_for_id(ws, "tab_${tid_num}") }
+            let trail = tid.child("trail")
+            if hovered == trail.child("tab_audio_${tid_num}") { return tooltip_for_id(ws, "tab_audio_${tid_num}") }
+            if hovered == trail.child("tab_close_${tid_num}") { return tooltip_for_id(ws, "tab_close_${tid_num}") }
+        }
+    }
+
+    if ws.find_open {
+        let fb = root.child("findbar")
+        if hovered == fb.child("find_prev") { return tooltip_for_id(ws, "find_prev") }
+        if hovered == fb.child("find_next") { return tooltip_for_id(ws, "find_next") }
+        if hovered == fb.child("find_close") { return tooltip_for_id(ws, "find_close") }
+    }
+
+    if ws.sidebar_open {
+        let sb = root.child("body").child("sidebar_pane")
+        let stabs = sb.child("side_tabs")
+        if hovered == stabs.child("sb_bm") { return tooltip_for_id(ws, "sb_bm") }
+        if hovered == stabs.child("sb_hist") { return tooltip_for_id(ws, "sb_hist") }
+        if hovered == stabs.child("sb_tabs") { return tooltip_for_id(ws, "sb_tabs") }
+
+        let sc = sb.child("side_scroll")
+        match ws.sidebar_tab {
+            core.SidebarTab.Bookmarks => {
+                for bi in 0u64..ws.bookmarks.len() {
+                    let row_id = sc.child("bm_row_${bi}")
+                    if hovered == row_id {
+                        let bm = ws.bookmarks[bi]
+                        let t = if bm.title.is_empty() { bm.url } else { bm.title }
+                        return .Some(("${t}\n${bm.url}", ""))
+                    }
+                    if hovered == row_id.child("bm_del") { return tooltip_for_id(ws, "bm_del") }
+                }
+            }
+            core.SidebarTab.History => {
+                if hovered == sc.child("hist_hdr").child("h_clr") { return tooltip_for_id(ws, "h_clr") }
+            }
+            core.SidebarTab.Tabs => {
+                if hovered == sb.child("btn_sb_new_tab") { return tooltip_for_id(ws, "btn_sb_new_tab") }
+                let acts = sb.child("sb_active_acts")
+                if hovered == acts.child("sb_act_up") { return tooltip_for_id(ws, "sb_act_up") }
+                if hovered == acts.child("sb_act_down") { return tooltip_for_id(ws, "sb_act_down") }
+                if hovered == acts.child("sb_act_pin") { return tooltip_for_id(ws, "sb_act_pin") }
+                if hovered == acts.child("sb_act_group") { return tooltip_for_id(ws, "sb_act_group") }
+                if hovered == acts.child("sb_act_mute") { return tooltip_for_id(ws, "sb_act_mute") }
+                if hovered == acts.child("sb_act_sleep") { return tooltip_for_id(ws, "sb_act_sleep") }
+
+                if hovered == sc.child("st_hdr").child("btn_sb_new_group") { return tooltip_for_id(ws, "btn_sb_new_group") }
+                for gi in 0u64..ws.tab_groups.len() {
+                    let gid_num = ws.tab_groups[gi].id
+                    let gid = sc.child("grp_${gid_num}")
+                    if hovered == gid { return tooltip_for_id(ws, "grp_${gid_num}") }
+                    if hovered == gid.child("sg_l").child("dot") { return tooltip_for_id(ws, "dot") }
+                    if hovered == gid.child("grp_close_${gid_num}") { return tooltip_for_id(ws, "grp_close_${gid_num}") }
+                }
+                for ti in 0u64..ws.tabs.len() {
+                    let tid_num = ws.tabs[ti].id
+                    let tid = sc.child("sb_tab_${tid_num}")
+                    if hovered == tid { return tooltip_for_id(ws, "sb_tab_${tid_num}") }
+                    let trail = tid.child("trail")
+                    if hovered == trail.child("sb_audio_${tid_num}") { return tooltip_for_id(ws, "sb_audio_${tid_num}") }
+                    if hovered == trail.child("sb_close_${tid_num}") { return tooltip_for_id(ws, "sb_close_${tid_num}") }
+                }
+            }
+        }
+    }
+
+    if !(ws.drawer is core.DrawerKind.None) {
+        let dr = root.child("body").child("right_drawer")
+        match ws.drawer {
+            core.DrawerKind.None => ()
+            core.DrawerKind.Shields => {
+                if hovered == dr.child("sh_hdr").child("cls") { return tooltip_for_id(ws, "drawer_cls") }
+                let lvls = dr.child("sh_lvls")
+                if hovered == lvls.child("lvl_off") { return tooltip_for_id(ws, "lvl_off") }
+                if hovered == lvls.child("lvl_std") { return tooltip_for_id(ws, "lvl_std") }
+                if hovered == lvls.child("lvl_agg") { return tooltip_for_id(ws, "lvl_agg") }
+                if hovered == dr.child("sh_lists_box").child("sh_upd_btn") { return tooltip_for_id(ws, "sh_upd_btn") }
+                let sh_sc = dr.child("sh_scroll")
+                for bi in 0u64..ws.active_blocked_entries.len() {
+                    if hovered == sh_sc.child("be_${bi}").child("allow") { return tooltip_for_id(ws, "sh_allow") }
+                }
+                for oi in 0u64..ws.domain_overrides.len() {
+                    let ov_acts = sh_sc.child("ov_${oi}").child("acts")
+                    if hovered == ov_acts.child("tog") { return tooltip_for_id(ws, "sh_ov_tog") }
+                    if hovered == ov_acts.child("del") { return tooltip_for_id(ws, "sh_ov_del") }
+                }
+            }
+            core.DrawerKind.Settings => {
+                if hovered == dr.child("cfg_hdr").child("cls") { return tooltip_for_id(ws, "drawer_cls") }
+                let cs = dr.child("cfg_scroll")
+                let uis = cs.child("cfg_card_appear").child("uis_row")
+                if hovered == uis.child("btn_icon_style_ruby") { return tooltip_for_id(ws, "btn_icon_style_ruby") }
+                if hovered == uis.child("btn_icon_style_glass") { return tooltip_for_id(ws, "btn_icon_style_glass") }
+                if hovered == uis.child("btn_icon_style_blade") { return tooltip_for_id(ws, "btn_icon_style_blade") }
+                let ic_card = cs.child("cfg_card_icon")
+                if hovered == ic_card.child("ic_row0").child("ic_emblem_ruby") { return tooltip_for_id(ws, "ic_emblem_ruby") }
+                let r1 = ic_card.child("ic_row1")
+                if hovered == r1.child("ic_eclipse") { return tooltip_for_id(ws, "ic_eclipse") }
+                if hovered == r1.child("ic_garnet") { return tooltip_for_id(ws, "ic_garnet") }
+                if hovered == r1.child("ic_capillary") { return tooltip_for_id(ws, "ic_capillary") }
+                let r2 = ic_card.child("ic_row2")
+                if hovered == r2.child("ic_ec_clean") { return tooltip_for_id(ws, "ic_ec_clean") }
+                if hovered == r2.child("ic_ga_clean") { return tooltip_for_id(ws, "ic_ga_clean") }
+                if hovered == r2.child("ic_cp_clean") { return tooltip_for_id(ws, "ic_cp_clean") }
+                let r3 = ic_card.child("ic_row3")
+                if hovered == r3.child("ic_sh_glass") { return tooltip_for_id(ws, "ic_sh_glass") }
+                if hovered == r3.child("ic_sh_blood") { return tooltip_for_id(ws, "ic_sh_blood") }
+                if hovered == r3.child("ic_sh_crimson") { return tooltip_for_id(ws, "ic_sh_crimson") }
+                let nav_t = cs.child("cfg_card_nav").child("nav_toggles")
+                if hovered == nav_t.child("vtabs_btn") { return tooltip_for_id(ws, "vtabs_btn") }
+                if hovered == nav_t.child("bmbar_btn") { return tooltip_for_id(ws, "bmbar_btn") }
+                if hovered == cs.child("dev_acts").child("dev_btn") { return tooltip_for_id(ws, "dev_btn") }
+            }
+            core.DrawerKind.Downloads => {
+                let acts = dr.child("dl_hdr").child("dl_hdr_acts")
+                if hovered == acts.child("dl_clr") { return tooltip_for_id(ws, "dl_clr") }
+                if hovered == acts.child("cls") { return tooltip_for_id(ws, "drawer_cls") }
+                let dl_sc = dr.child("dl_scroll")
+                for di in 0u64..ws.downloads.len() {
+                    let item_acts = dl_sc.child("dl_${di}").child("acts")
+                    if hovered == item_acts.child("cancel") { return tooltip_for_id(ws, "dl_cancel") }
+                    if hovered == item_acts.child("open") { return tooltip_for_id(ws, "dl_open") }
+                    if hovered == item_acts.child("folder") { return tooltip_for_id(ws, "dl_folder") }
+                }
+            }
+            core.DrawerKind.Menu => {
+                if hovered == dr.child("menu_hdr").child("cls") { return tooltip_for_id(ws, "drawer_cls") }
+                let ms = dr.child("menu_scroll")
+                if hovered == ms.child("m_back") { return tooltip_for_id(ws, "m_back") }
+                let sb_segs = ms.child("m_sidebar_row").child("sb_segs")
+                if hovered == sb_segs.child("sb_on") { return tooltip_for_id(ws, "sb_on") }
+                if hovered == sb_segs.child("sb_off") { return tooltip_for_id(ws, "sb_off") }
+                let zm_acts = ms.child("m_zoom_row").child("zm_acts")
+                if hovered == zm_acts.child("zm_out") { return tooltip_for_id(ws, "zm_out") }
+                if hovered == zm_acts.child("zm_rst") { return tooltip_for_id(ws, "zm_rst") }
+                if hovered == zm_acts.child("zm_in") { return tooltip_for_id(ws, "zm_in") }
+                if hovered == ms.child("m_new_tab") { return tooltip_for_id(ws, "m_new_tab") }
+                if hovered == ms.child("m_new_win") { return tooltip_for_id(ws, "m_new_win") }
+                if hovered == ms.child("m_new_priv") { return tooltip_for_id(ws, "m_new_priv") }
+                if hovered == ms.child("m_hist") { return tooltip_for_id(ws, "m_hist") }
+                if hovered == ms.child("m_bm") { return tooltip_for_id(ws, "m_bm") }
+                if hovered == ms.child("m_dl") { return tooltip_for_id(ws, "m_dl") }
+                if hovered == ms.child("m_clr") { return tooltip_for_id(ws, "m_clr") }
+                if hovered == ms.child("m_print") { return tooltip_for_id(ws, "m_print") }
+                if hovered == ms.child("m_find") { return tooltip_for_id(ws, "m_find") }
+                if hovered == ms.child("m_cfg") { return tooltip_for_id(ws, "m_cfg") }
+                if hovered == ms.child("m_quit") { return tooltip_for_id(ws, "m_quit") }
+            }
+        }
+    }
+
+    .None
+}

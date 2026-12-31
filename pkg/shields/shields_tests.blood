@@ -1,0 +1,616 @@
+namespace shields
+
+test "extract_host normalizes valid urls" {
+    assert extract_host("https://Ads.DoubleClick.NET:443/pagead/js?x=1#top") == "ads.doubleclick.net"
+    assert extract_host("http://example.com/") == "example.com"
+    assert extract_host("//cdn.example.com/app.js") == "cdn.example.com"
+    assert extract_host("https://user:pass@Sub.Example.COM:8080/path") == "sub.example.com"
+    assert extract_host("https://example.com./a") == "example.com"
+    assert extract_host("http://127.0.0.1:8080/test") == "127.0.0.1"
+    assert extract_host("http://[::1]:3000/api") == "::1"
+    assert extract_host("  EXAMPLE.ORG  ") == "example.org"
+}
+
+test "extract_host handles empty and malformed urls without trapping" {
+    assert extract_host("") == ""
+    assert extract_host("   ") == ""
+    assert extract_host("about:blank") == ""
+    assert extract_host("javascript:void(0)") == ""
+    assert extract_host("data:text/html,<h1>hi</h1>") == ""
+    assert extract_host("https://") == ""
+    assert extract_host("https:///only-path") == ""
+    assert extract_host("https://:8080/no-host") == ""
+    assert extract_host("http://[::1/unclosed") == ""
+    assert extract_host("///") == ""
+}
+
+test "registrable_domain handles standard and compound tlds" {
+    assert registrable_domain("ads.doubleclick.net") == "doubleclick.net"
+    assert registrable_domain("sub.example.com.br") == "example.com.br"
+    assert registrable_domain("a.b.co.uk") == "b.co.uk"
+    assert registrable_domain("portal.servicos.gov.br") == "servicos.gov.br"
+    assert registrable_domain("x.y.org.br") == "y.org.br"
+    assert registrable_domain("x.y.net.br") == "y.net.br"
+    assert registrable_domain("x.y.edu.br") == "y.edu.br"
+    assert registrable_domain("a.b.org.uk") == "b.org.uk"
+    assert registrable_domain("a.b.ac.uk") == "b.ac.uk"
+    assert registrable_domain("a.b.com.au") == "b.com.au"
+    assert registrable_domain("a.b.co.jp") == "b.co.jp"
+    assert registrable_domain("a.b.co.kr") == "b.co.kr"
+    assert registrable_domain("a.b.com.mx") == "b.com.mx"
+    assert registrable_domain("a.b.com.ar") == "b.com.ar"
+    assert registrable_domain("example.com") == "example.com"
+    assert registrable_domain("localhost") == "localhost"
+    assert registrable_domain("127.0.0.1") == "127.0.0.1"
+    assert registrable_domain("") == ""
+}
+
+test "is_third_party compares registrable domains" {
+    assert !is_third_party("cdn.example.com", "www.example.com")
+    assert is_third_party("ads.doubleclick.net", "www.example.com")
+    assert !is_third_party("img.site.com.br", "app.site.com.br")
+    assert is_third_party("ads.other.com.br", "app.site.com.br")
+    assert !is_third_party("", "example.com")
+    assert !is_third_party("example.com", "")
+}
+
+test "parse_filter_line handles comments network exceptions and cosmetics" {
+    assert parse_filter_line("", 1u32) is ParsedRule.Ignore
+    assert parse_filter_line("! comment line", 1u32) is ParsedRule.Ignore
+    assert parse_filter_line("[Adblock Plus 2.0]", 1u32) is ParsedRule.Ignore
+
+    let r1 = parse_filter_line("||doubleclick.net^", 10u32)
+    match r1 {
+        ParsedRule.Network { rule } => {
+            assert rule.id == 10u32
+            assert rule.domain == "doubleclick.net"
+            assert !rule.is_exception
+            assert !rule.third_party_only
+            assert !rule.aggressive_only
+            assert rule.kind_mask == KIND_ALL
+        }
+        _ => { assert false }
+    }
+
+    let r2 = parse_filter_line("||sentry.io^$$third-party,script,xhr,aggressive", 11u32)
+    match r2 {
+        ParsedRule.Network { rule } => {
+            assert rule.domain == "sentry.io"
+            assert rule.third_party_only
+            assert rule.aggressive_only
+            assert kind_matches(rule.kind_mask, ResourceKind.Script)
+            assert kind_matches(rule.kind_mask, ResourceKind.Xhr)
+            assert !kind_matches(rule.kind_mask, ResourceKind.Image)
+        }
+        _ => { assert false }
+    }
+
+    let r3 = parse_filter_line("@@||safe.doubleclick.net^$$third-party", 12u32)
+    match r3 {
+        ParsedRule.Network { rule } => {
+            assert rule.is_exception
+            assert rule.domain == "safe.doubleclick.net"
+            assert rule.third_party_only
+        }
+        _ => { assert false }
+    }
+
+    let c1 = parse_filter_line("##.adsbygoogle", 13u32)
+    match c1 {
+        ParsedRule.Cosmetic { rule } => {
+            assert rule.domains.is_empty()
+            assert rule.selector == ".adsbygoogle"
+        }
+        _ => { assert false }
+    }
+
+    let c2 = parse_filter_line("example.com,news.com.br##.promo-box", 14u32)
+    match c2 {
+        ParsedRule.Cosmetic { rule } => {
+            assert rule.domains.len() == 2u64
+            assert rule.domains[0u64] == "example.com"
+            assert rule.domains[1u64] == "news.com.br"
+            assert rule.selector == ".promo-box"
+        }
+        _ => { assert false }
+    }
+}
+
+test "engine evaluates exact subdomain exceptions and shield levels" {
+    let rules = """
+! Test filter list
+||doubleclick.net^
+@@||allowed.doubleclick.net^
+||sentry.io^$$third-party,aggressive
+||imgtracker.net^$$image
+##.global-ad
+example.com##.site-ad
+"""
+    let engine = ShieldsEngine.from_filter_text(rules)
+
+    // Off allows everything
+    assert engine.evaluate(
+        ShieldLevel.Off,
+        "https://ads.doubleclick.net/a.js",
+        "https://example.com/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    // Document navigation is never blocked
+    assert engine.evaluate(
+        ShieldLevel.Aggressive,
+        "https://doubleclick.net/",
+        "https://example.com/",
+        ResourceKind.Document
+    ) is RequestDecision.Allow
+
+    // Exact and subdomain match blocked in Standard
+    let d1 = engine.evaluate(
+        ShieldLevel.Standard,
+        "https://doubleclick.net/ad.js",
+        "https://example.com/",
+        ResourceKind.Script
+    )
+    match d1 {
+        RequestDecision.Block { rule_id, matched_domain } => {
+            assert rule_id > 0u32
+            assert matched_domain == "doubleclick.net"
+        }
+        _ => { assert false }
+    }
+
+    let d2 = engine.evaluate(
+        ShieldLevel.Standard,
+        "https://pagead.ads.doubleclick.net/ad.js",
+        "https://example.com/",
+        ResourceKind.Script
+    )
+    assert d2 is RequestDecision.Block
+
+    // Exception rule overrides block
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://allowed.doubleclick.net/ok.js",
+        "https://example.com/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    // Aggressive-only rule: allowed in Standard, blocked in Aggressive (3p only)
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://o1.ingest.sentry.io/api/1/envelope/",
+        "https://example.com/",
+        ResourceKind.Xhr
+    ) is RequestDecision.Allow
+
+    assert engine.evaluate(
+        ShieldLevel.Aggressive,
+        "https://o1.ingest.sentry.io/api/1/envelope/",
+        "https://example.com/",
+        ResourceKind.Xhr
+    ) is RequestDecision.Block
+
+    // First-party request to sentry.io is allowed even in Aggressive due to $third-party
+    assert engine.evaluate(
+        ShieldLevel.Aggressive,
+        "https://o1.ingest.sentry.io/api/1/envelope/",
+        "https://sentry.io/dashboard",
+        ResourceKind.Xhr
+    ) is RequestDecision.Allow
+
+    // Resource kind filter ($image)
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://imgtracker.net/p.gif",
+        "https://example.com/",
+        ResourceKind.Image
+    ) is RequestDecision.Block
+
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://imgtracker.net/app.js",
+        "https://example.com/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+}
+
+test "engine aggressive heuristic blocks third-party tracker prefixes" {
+    let engine = ShieldsEngine.from_filter_text("")
+
+    // Standard does not trigger prefix heuristic
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://telemetry.unknown-vendor.io/v1.js",
+        "https://example.com/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    // Aggressive blocks third-party tracker prefix on Script/Xhr/Image/Subdocument
+    assert engine.evaluate(
+        ShieldLevel.Aggressive,
+        "https://telemetry.unknown-vendor.io/v1.js",
+        "https://example.com/",
+        ResourceKind.Script
+    ) is RequestDecision.Block
+
+    assert engine.evaluate(
+        ShieldLevel.Aggressive,
+        "https://pixel.unknown-vendor.io/p.png",
+        "https://example.com/",
+        ResourceKind.Image
+    ) is RequestDecision.Block
+
+    // First-party prefix is allowed
+    assert engine.evaluate(
+        ShieldLevel.Aggressive,
+        "https://analytics.example.com/v1.js",
+        "https://www.example.com/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    // Stylesheet is not in heuristic kinds
+    assert engine.evaluate(
+        ShieldLevel.Aggressive,
+        "https://ads.unknown-vendor.io/style.css",
+        "https://example.com/",
+        ResourceKind.Stylesheet
+    ) is RequestDecision.Allow
+}
+
+test "cosmetic_css and hardening_js respect shield levels and domains" {
+    let rules = """
+##.global-ad
+example.com##.site-ad
+other.org##.other-ad
+"""
+    let engine = ShieldsEngine.from_filter_text(rules)
+
+    assert engine.cosmetic_css(ShieldLevel.Off, "example.com") == ""
+
+    let css_ex = engine.cosmetic_css(ShieldLevel.Standard, "sub.example.com")
+    assert css_ex.contains(".global-ad")
+    assert css_ex.contains(".site-ad")
+    assert !css_ex.contains(".other-ad")
+    assert css_ex.ends_with("{ display: none !important; }")
+
+    let css_other = engine.cosmetic_css(ShieldLevel.Standard, "unrelated.net")
+    assert css_other.contains(".global-ad")
+    assert !css_other.contains(".site-ad")
+
+    assert ShieldsEngine.hardening_js(ShieldLevel.Off) == ""
+    assert ShieldsEngine.hardening_js(ShieldLevel.Standard) == ""
+    let js = ShieldsEngine.hardening_js(ShieldLevel.Aggressive)
+    assert js.contains("hardwareConcurrency")
+    assert js.contains("deviceMemory")
+    assert js.contains("sendBeacon")
+}
+
+test "default engine loads curated list and handles malformed urls" {
+    let engine = ShieldsEngine.new_default()
+    assert engine.rule_count() >= 100u64
+
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+        "https://news.example.com/article",
+        ResourceKind.Script
+    ) is RequestDecision.Block
+
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://www.google-analytics.com/g/collect",
+        "https://news.example.com/article",
+        ResourceKind.Xhr
+    ) is RequestDecision.Block
+
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://example.com/main.js",
+        "https://example.com/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    // Malformed URLs never trap
+    assert engine.evaluate(
+        ShieldLevel.Aggressive,
+        "",
+        "about:blank",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    assert engine.evaluate(
+        ShieldLevel.Aggressive,
+        "javascript:void(0)",
+        "https://",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    let css = engine.cosmetic_css(ShieldLevel.Standard, "news.example.com")
+    assert css.contains(".adsbygoogle")
+}
+
+test "domain override enum roundtrip and list constants" {
+    assert DomainOverride.to_str(DomainOverride.Default) == "default"
+    assert DomainOverride.to_str(DomainOverride.Allow) == "allow"
+    assert DomainOverride.to_str(DomainOverride.Block) == "block"
+    assert DomainOverride.from_str("allow") == DomainOverride.Allow
+    assert DomainOverride.from_str("block") == DomainOverride.Block
+    assert DomainOverride.from_str("default") == DomainOverride.Default
+    assert DomainOverride.from_str("unknown") == DomainOverride.Default
+    assert EASYLIST_URL.starts_with("https://")
+    assert EASYPRIVACY_URL.starts_with("https://")
+    assert EASYLIST_FILE == "easylist.txt"
+    assert EASYPRIVACY_FILE == "easyprivacy.txt"
+}
+
+test "parse_filter_line supports path rules first-party options and ignores unsafe rules" {
+    // Path rule
+    let p1 = parse_filter_line("||example.com/ads/", 1u32)
+    match p1 {
+        ParsedRule.Network { rule } => {
+            assert rule.domain == "example.com"
+            assert rule.path_prefix == "/ads/"
+            assert !rule.first_party_only
+        }
+        _ => { assert false }
+    }
+
+    // Path rule with trailing wildcard/caret stripped
+    let p2 = parse_filter_line("||example.com/track/*", 2u32)
+    match p2 {
+        ParsedRule.Network { rule } => {
+            assert rule.domain == "example.com"
+            assert rule.path_prefix == "/track/"
+        }
+        _ => { assert false }
+    }
+
+    // Path rule with middle wildcard and prefix >= 4
+    let p3 = parse_filter_line("||example.com/ads/*/banner.js", 3u32)
+    match p3 {
+        ParsedRule.Network { rule } => {
+            assert rule.domain == "example.com"
+            assert rule.path_prefix == "/ads/"
+        }
+        _ => { assert false }
+    }
+
+    // Path rule with short middle wildcard prefix (< 4) ignored
+    assert parse_filter_line("||example.com/a*b", 4u32) is ParsedRule.Ignore
+
+    // $~third-party / $first-party / $1p and new resource kinds
+    let p4 = parse_filter_line("||example.com/telemetry^$$~third-party,stylesheet,font,media,other,important", 5u32)
+    match p4 {
+        ParsedRule.Network { rule } => {
+            assert rule.first_party_only
+            assert !rule.third_party_only
+            assert rule.path_prefix == "/telemetry"
+            assert kind_matches(rule.kind_mask, ResourceKind.Stylesheet)
+            assert kind_matches(rule.kind_mask, ResourceKind.Font)
+            assert kind_matches(rule.kind_mask, ResourceKind.Media)
+            assert kind_matches(rule.kind_mask, ResourceKind.Other)
+            assert !kind_matches(rule.kind_mask, ResourceKind.Script)
+        }
+        _ => { assert false }
+    }
+
+    // Site-scoped and unsupported options ignored
+    assert parse_filter_line("||cdn.example.com^$$domain=news.com", 6u32) is ParsedRule.Ignore
+    assert parse_filter_line("||cdn.example.com^$$csp=script-src 'none'", 7u32) is ParsedRule.Ignore
+    assert parse_filter_line("||cdn.example.com^$$redirect=noopjs", 8u32) is ParsedRule.Ignore
+    assert parse_filter_line("||cdn.example.com^$$popup", 9u32) is ParsedRule.Ignore
+    assert parse_filter_line("||cdn.example.com^$$object", 10u32) is ParsedRule.Ignore
+    assert parse_filter_line("||cdn.example.com^$$ping", 11u32) is ParsedRule.Ignore
+    assert parse_filter_line("||cdn.example.com^$$websocket", 12u32) is ParsedRule.Ignore
+    assert parse_filter_line("||cdn.example.com^$$badfilter", 13u32) is ParsedRule.Ignore
+
+    // Extended cosmetic rules ignored
+    assert parse_filter_line("example.com#@#.ad-box", 14u32) is ParsedRule.Ignore
+    assert parse_filter_line("example.com#?#.ad:-abp-has(span)", 15u32) is ParsedRule.Ignore
+    assert parse_filter_line("example.com#$#abort-on-property-read", 16u32) is ParsedRule.Ignore
+    assert parse_filter_line("example.com#@$#abort-on-property-read", 17u32) is ParsedRule.Ignore
+    assert parse_filter_line("example.com##div:has-text(Sponsored)", 18u32) is ParsedRule.Ignore
+    assert parse_filter_line("example.com##div:-abp-contains(Ad)", 19u32) is ParsedRule.Ignore
+    assert parse_filter_line("example.com##div:xpath(//span)", 20u32) is ParsedRule.Ignore
+}
+
+test "from_filter_texts stats path rules and first-party evaluation" {
+    let list1 = """
+||example.com/ads/
+||firstparty.test^$$~third-party,script
+##.global-one
+"""
+    let list2 = """
+@@||example.com/ads/safe.js
+||tracker.net^
+news.com##.news-ad
+"""
+    let sources: Vec<str> = []
+    sources.push(list1)
+    sources.push(list2)
+    let engine = ShieldsEngine.from_filter_texts(sources)
+
+    let st = engine.stats()
+    assert st.loaded_sources == 2u64
+    assert st.network_block_rules == 3u64
+    assert st.network_allow_rules == 1u64
+    assert st.cosmetic_rules == 2u64
+    assert st.total_rules == 6u64
+    assert engine.rule_count() == 6u64
+
+    // Path rule matches only /ads/
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://example.com/ads/banner.js",
+        "https://site.org/",
+        ResourceKind.Script
+    ) is RequestDecision.Block
+
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://example.com/app/main.js",
+        "https://site.org/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    // Exception path rule overrides block
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://example.com/ads/safe.js",
+        "https://site.org/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    // $~third-party blocks first-party script, allows third-party script
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://sub.firstparty.test/t.js",
+        "https://www.firstparty.test/",
+        ResourceKind.Script
+    ) is RequestDecision.Block
+
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://sub.firstparty.test/t.js",
+        "https://other.org/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+}
+
+test "domain overrides take precedence over network rules" {
+    let rules = """
+||doubleclick.net^
+||tracker.example^
+"""
+    let engine = ShieldsEngine.from_filter_text(rules)
+
+    // Initially blocked
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://ads.doubleclick.net/a.js",
+        "https://site.org/",
+        ResourceKind.Script
+    ) is RequestDecision.Block
+
+    // Override Allow unblocks blocked tracker (including subdomains)
+    engine.set_domain_override("https://DoubleClick.NET/foo", DomainOverride.Allow)
+    assert engine.domain_override_for("ads.doubleclick.net") == DomainOverride.Allow
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://ads.doubleclick.net/a.js",
+        "https://site.org/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    // Override Block blocks an unblocked host with rule_id 999999
+    engine.set_domain_override("clean.org", DomainOverride.Block)
+    assert engine.domain_override_for("sub.clean.org") == DomainOverride.Block
+    let d = engine.evaluate(
+        ShieldLevel.Standard,
+        "https://sub.clean.org/app.js",
+        "https://site.org/",
+        ResourceKind.Script
+    )
+    match d {
+        RequestDecision.Block { rule_id, matched_domain } => {
+            assert rule_id == 999999u32
+            assert matched_domain == "clean.org"
+        }
+        _ => { assert false }
+    }
+
+    // Setting Default removes override
+    engine.set_domain_override("doubleclick.net", DomainOverride.Default)
+    assert engine.domain_override_for("doubleclick.net") == DomainOverride.Default
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://ads.doubleclick.net/a.js",
+        "https://site.org/",
+        ResourceKind.Script
+    ) is RequestDecision.Block
+
+    // clear_domain_overrides clears all
+    engine.clear_domain_overrides()
+    assert engine.domain_override_for("clean.org") == DomainOverride.Default
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://sub.clean.org/app.js",
+        "https://site.org/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+}
+
+test "global cosmetic rules cap domain priority and per-rule css isolation" {
+    let text = ""
+    for i in 0u64..850u64 {
+        text.push("##.global-ad-${i}\n")
+    }
+    text.push("example.com##.domain-specific-ad\n")
+    text.push("example.com##.bad:has-text(Promo)\n")
+
+    let engine = ShieldsEngine.from_filter_text(text)
+    let st = engine.stats()
+    assert st.cosmetic_rules == 801u64
+
+    let css = engine.cosmetic_css(ShieldLevel.Standard, "example.com")
+    assert css.starts_with(".domain-specific-ad { display: none !important; }")
+    assert css.contains(".global-ad-0 { display: none !important; }")
+    assert css.contains(".global-ad-799 { display: none !important; }")
+    assert !css.contains(".global-ad-800")
+    assert !css.contains(":has-text")
+}
+
+test "wv2 fetch context negated kinds frame and unsupported options" {
+    assert ResourceKind.from_wv2_context(7u32) == ResourceKind.Xhr
+    assert ResourceKind.from_wv2_context(8u32) == ResourceKind.Xhr
+    assert ResourceKind.from_wv2_context(6u32) == ResourceKind.Script
+
+    let rules = """
+||negmedia.test^$$~media,~font
+||frameonly.test^$$frame
+||objectonly.test^$$object
+"""
+    let engine = ShieldsEngine.from_filter_text(rules)
+
+    // $~media,~font allows Media and Font, blocks Script/Xhr/Image
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://negmedia.test/video.mp4",
+        "https://example.com/",
+        ResourceKind.Media
+    ) is RequestDecision.Allow
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://negmedia.test/f.woff2",
+        "https://example.com/",
+        ResourceKind.Font
+    ) is RequestDecision.Allow
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://negmedia.test/ad.js",
+        "https://example.com/",
+        ResourceKind.Script
+    ) is RequestDecision.Block
+
+    // $frame maps to Subdocument only
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://frameonly.test/embed",
+        "https://example.com/",
+        ResourceKind.Subdocument
+    ) is RequestDecision.Block
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://frameonly.test/app.js",
+        "https://example.com/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+
+    // $object alone was rejected at parse time, never widens to KIND_ALL
+    assert engine.evaluate(
+        ShieldLevel.Standard,
+        "https://objectonly.test/app.js",
+        "https://example.com/",
+        ResourceKind.Script
+    ) is RequestDecision.Allow
+}

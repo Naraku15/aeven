@@ -1,0 +1,28 @@
+Package {
+    name: "app"
+    version: "0.2.0"
+    entry: "app.main"
+    deps: [
+        Dep { name: "shields", source: .Path { path: "../pkg/shields" } }
+        Dep { name: "store", source: .Path { path: "../pkg/store" }, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "core", source: .Path { path: "../pkg/core" } }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    windows: Windows {
+        icon: "assets/aeven-emblem-ruby.ico"
+        product: "Aeven"
+        description: "Aeven Lightweight Browser"
+        company: "Aeven"
+        copyright: "Copyright (c) 2026 Aeven"
+    }
+    ffi: .Some { value: Ffi {
+        symbols: ["wv_*", "blood_win_*", "ui_win_test_force_no_dcomp", "aeven_shields_check_request"]
+        windows: Link {
+            c_sources: ["native/webview_win.c", "native/aeven_icons_data.c", "native/aeven_shields_data.c", "native/aeven_ui_icons_data.c", "native/win_default_browser.c", "native/shields_updater.c"]
+            include_dirs: ["native", "native/vendor"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+            libs: ["user32", "gdi32", "ole32", "oleaut32", "shlwapi", "advapi32", "shell32", "windowscodecs", "uuid", "winhttp"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    } }
+}

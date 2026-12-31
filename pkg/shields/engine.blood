@@ -1,0 +1,426 @@
+namespace shields
+
+priv fn make_sip_key(seed_text: str) -> std.crypto.SipKey {
+    let key: [u8; 16] = [
+        0x61u8, 0x65u8, 0x76u8, 0x65u8, 0x6eu8, 0x2du8, 0x73u8, 0x68u8,
+        0x69u8, 0x65u8, 0x6cu8, 0x64u8, 0x73u8, 0x2du8, 0x76u8, 0x31u8
+    ]
+    let limit = if seed_text.len() < 256u64 { seed_text.len() } else { 256u64 }
+    for i in 0u64..limit {
+        let idx = i % 16u64
+        key[idx] = key[idx] ^ seed_text.byte(i)
+    }
+    std.crypto.SipKey.from_bytes(key)
+}
+
+priv fn domain_suffixes(host: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if host.is_empty() {
+        return out
+    }
+    out.push(host.clone())
+    let len = host.len()
+    for i in 0u64..len {
+        if host.byte(i) == 46u8 {
+            let next = i + 1u64
+            if next < len && host.is_char_boundary(next) {
+                out.push(host[next..len].clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn has_tracker_prefix(host: str) -> bool {
+    host.starts_with("analytics.")
+        || host.starts_with("telemetry.")
+        || host.starts_with("metrics.")
+        || host.starts_with("pixel.")
+        || host.starts_with("ads.")
+        || host.starts_with("adserver.")
+        || host.starts_with("track.")
+        || host.starts_with("tracker.")
+}
+
+priv fn is_heuristic_kind(kind: ResourceKind) -> bool {
+    match kind {
+        ResourceKind.Script => true
+        ResourceKind.Xhr => true
+        ResourceKind.Image => true
+        ResourceKind.Subdocument => true
+        _ => false
+    }
+}
+
+priv const MAX_GLOBAL_COSMETICS: u64 = 800u64
+priv const MAX_DOMAIN_COSMETICS_EMIT: u64 = 400u64
+priv const MAX_TOTAL_COSMETICS_EMIT: u64 = 1200u64
+
+priv fn rule_matches(
+    rule: NetworkRule,
+    req_url: str,
+    third_party: bool,
+    is_aggressive: bool,
+    kind: ResourceKind
+) -> bool {
+    if rule.third_party_only && !third_party {
+        return false
+    }
+    if rule.first_party_only && third_party {
+        return false
+    }
+    if rule.aggressive_only && !is_aggressive {
+        return false
+    }
+    if !rule.path_prefix.is_empty() && !req_url.contains(rule.path_prefix) {
+        return false
+    }
+    if rule.exclude_kind_mask != 0u32 {
+        let bit = kind_bit(kind)
+        if bit != 0u32 && (rule.exclude_kind_mask & bit) != 0u32 {
+            return false
+        }
+    }
+    kind_matches(rule.kind_mask, kind)
+}
+
+priv fn push_rule(mut table: std.SecureMap<str, Vec<NetworkRule>>, domain: str, move rule: NetworkRule) {
+    match table.index_of_str_opt(domain) {
+        .Some(idx) => {
+            table.push_at(idx, move rule)
+        }
+        .None => {
+            let bucket: Vec<NetworkRule> = []
+            bucket.push(move rule)
+            table.insert(domain.clone(), move bucket)
+        }
+    }
+}
+
+priv fn push_cosmetic(mut table: std.SecureMap<str, Vec<str>>, domain: str, move selector: str) {
+    match table.index_of_str_opt(domain) {
+        .Some(idx) => {
+            table.push_at(idx, move selector)
+        }
+        .None => {
+            let bucket: Vec<str> = []
+            bucket.push(move selector)
+            table.insert(domain.clone(), move bucket)
+        }
+    }
+}
+
+priv fn normalize_override_host(host: str) -> str {
+    let h = extract_host(host)
+    if !h.is_empty() {
+        return h
+    }
+    std.text.ascii_lower_str(host.trim())
+}
+
+pub struct ShieldsEngine {
+    priv block_rules: std.SecureMap<str, Vec<NetworkRule>>
+    priv allow_rules: std.SecureMap<str, Vec<NetworkRule>>
+    priv global_cosmetics: Vec<str>
+    priv domain_cosmetics: std.SecureMap<str, Vec<str>>
+    priv domain_overrides: std.SecureMap<str, DomainOverride>
+    priv list_stats: FilterListStats
+}
+
+pub fn ShieldsEngine.from_filter_texts(texts: [str]) -> ShieldsEngine {
+    let seed = if texts.len() > 0u64 { texts[0u64] } else { "" }
+    let key = make_sip_key(seed)
+    let block_rules: std.SecureMap<str, Vec<NetworkRule>> = std.SecureMap.with_key(key)
+    let allow_rules: std.SecureMap<str, Vec<NetworkRule>> = std.SecureMap.with_key(key)
+    let global_cosmetics: Vec<str> = []
+    let domain_cosmetics: std.SecureMap<str, Vec<str>> = std.SecureMap.with_key(key)
+    let domain_overrides: std.SecureMap<str, DomainOverride> = std.SecureMap.with_key(key)
+
+    let total_rules: u64 = 0u64
+    let network_block_rules: u64 = 0u64
+    let network_allow_rules: u64 = 0u64
+    let cosmetic_rules: u64 = 0u64
+    let loaded_sources: u64 = 0u64
+    let next_id: u32 = 1u32
+
+    for s in 0u64..texts.len() {
+        let text = texts[s]
+        if !text.trim().is_empty() {
+            loaded_sources += 1u64
+        }
+        let lines = text.lines()
+        for i in 0u64..lines.len() {
+            let parsed = parse_filter_line(lines[i], next_id)
+            match parsed {
+                ParsedRule.Ignore => {}
+                ParsedRule.Network { rule } => {
+                    next_id += 1u32
+                    total_rules += 1u64
+                    let dom = rule.domain.clone()
+                    if rule.is_exception {
+                        network_allow_rules += 1u64
+                        push_rule(mut allow_rules, dom, move rule)
+                    } else {
+                        network_block_rules += 1u64
+                        push_rule(mut block_rules, dom, move rule)
+                    }
+                }
+                ParsedRule.Cosmetic { rule } => {
+                    if rule.domains.is_empty() {
+                        if global_cosmetics.len() < MAX_GLOBAL_COSMETICS {
+                            global_cosmetics.push(rule.selector.clone())
+                            cosmetic_rules += 1u64
+                            total_rules += 1u64
+                        }
+                    } else {
+                        cosmetic_rules += 1u64
+                        total_rules += 1u64
+                        for j in 0u64..rule.domains.len() {
+                            push_cosmetic(mut domain_cosmetics, rule.domains[j], rule.selector.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ShieldsEngine {
+        block_rules: move block_rules
+        allow_rules: move allow_rules
+        global_cosmetics: move global_cosmetics
+        domain_cosmetics: move domain_cosmetics
+        domain_overrides: move domain_overrides
+        list_stats: FilterListStats {
+            total_rules: total_rules
+            network_block_rules: network_block_rules
+            network_allow_rules: network_allow_rules
+            cosmetic_rules: cosmetic_rules
+            loaded_sources: loaded_sources
+        }
+    }
+}
+
+pub fn ShieldsEngine.from_filter_text(text: str) -> ShieldsEngine {
+    let list: Vec<str> = []
+    list.push(text.clone())
+    ShieldsEngine.from_filter_texts(list)
+}
+
+pub fn ShieldsEngine.new_default() -> ShieldsEngine {
+    ShieldsEngine.from_filter_text(default_filter_list())
+}
+
+pub fn ShieldsEngine.rule_count(e: ShieldsEngine) -> u64 {
+    e.list_stats.total_rules
+}
+
+pub fn ShieldsEngine.stats(e: ShieldsEngine) -> FilterListStats {
+    e.list_stats
+}
+
+pub fn ShieldsEngine.set_domain_override(mut e: ShieldsEngine, host: str, action: DomainOverride) {
+    let norm = normalize_override_host(host)
+    if norm.is_empty() {
+        return
+    }
+    match action {
+        DomainOverride.Default => {
+            let _ = e.domain_overrides.remove(norm)
+        }
+        _ => {
+            e.domain_overrides.insert(move norm, action)
+        }
+    }
+}
+
+pub fn ShieldsEngine.domain_override_for(e: ShieldsEngine, host: str) -> DomainOverride {
+    let norm = normalize_override_host(host)
+    if norm.is_empty() {
+        return DomainOverride.Default
+    }
+    let suffixes = domain_suffixes(norm)
+    for i in 0u64..suffixes.len() {
+        match e.domain_overrides.get_view_str(suffixes[i]) {
+            .Some(ov) => {
+                match ov {
+                    DomainOverride.Allow => { return DomainOverride.Allow }
+                    DomainOverride.Block => { return DomainOverride.Block }
+                    DomainOverride.Default => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    DomainOverride.Default
+}
+
+pub fn ShieldsEngine.clear_domain_overrides(mut e: ShieldsEngine) {
+    e.domain_overrides.clear()
+}
+
+pub fn ShieldsEngine.evaluate(
+    e: ShieldsEngine,
+    level: ShieldLevel,
+    req_url: str,
+    doc_url: str,
+    kind: ResourceKind
+) -> RequestDecision {
+    if level is ShieldLevel.Off {
+        return RequestDecision.Allow
+    }
+    if kind is ResourceKind.Document {
+        return RequestDecision.Allow
+    }
+
+    let req_host = extract_host(req_url)
+    if req_host.is_empty() {
+        return RequestDecision.Allow
+    }
+    let doc_host = extract_host(doc_url)
+    let third_party = is_third_party(req_host, doc_host)
+    let is_aggressive = level is ShieldLevel.Aggressive
+
+    let suffixes = domain_suffixes(req_host)
+
+    // 0. Check per-domain overrides before network rules
+    for i in 0u64..suffixes.len() {
+        let suf = suffixes[i]
+        match e.domain_overrides.get_view_str(suf) {
+            .Some(ov) => {
+                match ov {
+                    DomainOverride.Allow => {
+                        return RequestDecision.Allow
+                    }
+                    DomainOverride.Block => {
+                        return RequestDecision.Block {
+                            rule_id: 999999u32
+                            matched_domain: suf.clone()
+                        }
+                    }
+                    DomainOverride.Default => {}
+                }
+            }
+            .None => {}
+        }
+    }
+
+    // 1. Check network exception rules ("@@||") first
+    for i in 0u64..suffixes.len() {
+        let suf = suffixes[i]
+        match e.allow_rules.get_view_str(suf) {
+            .Some(bucket) => {
+                for j in 0u64..bucket.len() {
+                    if rule_matches(bucket[j], req_url, third_party, is_aggressive, kind) {
+                        return RequestDecision.Allow
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+
+    // 2. Check network blocking rules ("||")
+    for i in 0u64..suffixes.len() {
+        let suf = suffixes[i]
+        match e.block_rules.get_view_str(suf) {
+            .Some(bucket) => {
+                for j in 0u64..bucket.len() {
+                    let rule = bucket[j]
+                    if rule_matches(rule, req_url, third_party, is_aggressive, kind) {
+                        return RequestDecision.Block {
+                            rule_id: rule.id
+                            matched_domain: rule.domain.clone()
+                        }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+
+    // 3. Aggressive third-party tracker prefix heuristic
+    if is_aggressive && third_party && is_heuristic_kind(kind) && has_tracker_prefix(req_host) {
+        return RequestDecision.Block {
+            rule_id: 0u32
+            matched_domain: req_host
+        }
+    }
+
+    RequestDecision.Allow
+}
+
+pub fn ShieldsEngine.cosmetic_css(e: ShieldsEngine, level: ShieldLevel, doc_host: str) -> str {
+    if level is ShieldLevel.Off {
+        return ""
+    }
+
+    let lines: Vec<str> = []
+
+    // Prioritize domain-specific cosmetic selectors first
+    let norm_host = extract_host(doc_host)
+    if !norm_host.is_empty() {
+        let suffixes = domain_suffixes(norm_host)
+        let domain_emitted: u64 = 0u64
+        for i in 0u64..suffixes.len() {
+            if domain_emitted >= MAX_DOMAIN_COSMETICS_EMIT || lines.len() >= MAX_TOTAL_COSMETICS_EMIT {
+                break
+            }
+            match e.domain_cosmetics.get_view_str(suffixes[i]) {
+                .Some(bucket) => {
+                    for j in 0u64..bucket.len() {
+                        if domain_emitted >= MAX_DOMAIN_COSMETICS_EMIT || lines.len() >= MAX_TOTAL_COSMETICS_EMIT {
+                            break
+                        }
+                        let sel = bucket[j]
+                        if !is_unsafe_cosmetic_selector(sel) {
+                            lines.push("${sel} { display: none !important; }")
+                            domain_emitted += 1u64
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+
+    // Append global cosmetic selectors up to the bounded total cap
+    for i in 0u64..e.global_cosmetics.len() {
+        if lines.len() >= MAX_TOTAL_COSMETICS_EMIT {
+            break
+        }
+        let sel = e.global_cosmetics[i]
+        if !is_unsafe_cosmetic_selector(sel) {
+            lines.push("${sel} { display: none !important; }")
+        }
+    }
+
+    if lines.is_empty() {
+        return ""
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn ShieldsEngine.hardening_js(level: ShieldLevel) -> str {
+    match level {
+        ShieldLevel.Off => ""
+        ShieldLevel.Standard => ""
+        ShieldLevel.Aggressive => """
+(() => {
+  try {
+    Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4, configurable: true });
+    Object.defineProperty(navigator, 'deviceMemory', { get: () => 4, configurable: true });
+  } catch (_) {}
+  try {
+    if (typeof navigator.sendBeacon === 'function') {
+      const orig = navigator.sendBeacon.bind(navigator);
+      const blocked = /(?:doubleclick\\.net|google-analytics\\.com|\\/collect|\\/beacon|\\/telemetry|\\/pixel|\\/analytics)/i;
+      navigator.sendBeacon = function(url, data) {
+        if (typeof url === 'string' && blocked.test(url)) { return true; }
+        return orig(url, data);
+      };
+    }
+  } catch (_) {}
+})();
+"""
+    }
+}

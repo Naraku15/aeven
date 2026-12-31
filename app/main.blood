@@ -1,0 +1,2543 @@
+namespace app
+
+pub struct LiveWindow {
+    pub window_id: u64
+    pub is_private: bool
+    pub sh: ui.Window
+    pub scene: ui.Scene<UiMsg>
+    pub view: WindowViewState
+    pub pending_msgs: Vec<UiMsg> = []
+    pub dpi: u32 = 96u32
+    pub uploaded_ui_style: core.UiIconStyle = core.UiIconStyle.RubyTitanium
+    pub view_dirty: bool = true
+    pub last_titlebar_tabs: u64 = 999999u64
+    pub last_titlebar_vertical: bool = false
+    pub last_titlebar_w: f32 = -1.0
+    pub last_active_wv_tab: u64 = 0u64
+    pub last_surf_x: f32 = -1.0
+    pub last_surf_y: f32 = -1.0
+    pub last_surf_w: f32 = -1.0
+    pub last_surf_h: f32 = -1.0
+    pub last_surf_vis: bool = false
+    pub omnibox_was_focused: bool = false
+    pub pending_focus_omnibox: bool = false
+    pub pending_blur_omnibox: bool = false
+    pub pending_focus_find: bool = false
+    pub tab_favicons: Map<u64, ui.ImageId> = Map.new<u64, ui.ImageId>()
+    pub omnibox_ptr: OmniboxPointerState = OmniboxPointerState {}
+    pub omnibox_down_was_unfocused: bool = false
+    pub tip_hover_id: ui.Id = ui.Id.none()
+    pub tip_hover_since_ms: u64 = 0u64
+    pub tip_visible_id: ui.Id = ui.Id.none()
+    pub tip_last_hide_ms: u64 = 0u64
+}
+
+priv struct ShieldsUiState {
+    pub stats: shields.FilterListStats = shields.FilterListStats {
+        total_rules: 0u64
+        network_block_rules: 0u64
+        network_allow_rules: 0u64
+        cosmetic_rules: 0u64
+        loaded_sources: 1u64
+    }
+    pub updating: bool = false
+    pub status_msg: str = ""
+    pub lists_updated_ms: i64 = 0i64
+    pub data_dir: str = ""
+}
+
+priv fn refresh_default_browser_state(mut wins: Vec<LiveWindow>, sync_mask: bool) needs { WebViewHost } {
+    let bits = WebViewHost.default_browser_status()
+    let reg_mask: u32 = 0u32
+    if (bits & WV_DEF_REG_HTTP) != 0u32 { reg_mask = reg_mask | WV_PROTO_HTTP }
+    if (bits & WV_DEF_REG_HTTPS) != 0u32 { reg_mask = reg_mask | WV_PROTO_HTTPS }
+    if (bits & WV_DEF_REG_HTML) != 0u32 { reg_mask = reg_mask | WV_PROTO_HTML }
+    for wi in 0..wins.len() {
+        wins[wi].view.default_status_bits = bits
+        if sync_mask && (bits & WV_DEF_REG_APP) != 0u32 && reg_mask != 0u32 {
+            wins[wi].view.default_proto_mask = reg_mask
+        }
+        wins[wi].view_dirty = true
+        wins[wi].scene.invalidate()
+    }
+}
+
+priv fn now_ms_mono() -> u64 {
+    std.perf.now_ns() / 1_000_000u64
+}
+
+priv fn now_ms_unix() -> i64 needs { WebViewHost } {
+    WebViewHost.now_unix_ms().to_i64()
+}
+
+priv fn mark_all_dirty(mut wins: Vec<LiveWindow>) {
+    for wi in 0..wins.len() {
+        wins[wi].view_dirty = true
+    }
+}
+
+priv fn mark_win_dirty(mut wins: Vec<LiveWindow>, window_id: u64) {
+    if find_live_win_idx(wins, window_id) is .Some(wi) {
+        wins[wi].view_dirty = true
+    }
+}
+
+priv fn has_flag(flag: str) -> bool needs { std.sys.Env } {
+    for a in std.os.args() {
+        if a == flag { return true }
+    }
+    false
+}
+
+priv fn flag_value(flag: str) -> Option<str> needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+    }
+    .None
+}
+
+priv fn resolve_data_dir() -> str needs { std.sys.Env } {
+    if flag_value("--data-dir") is .Some(dir) {
+        return dir
+    }
+    match std.sys.Env.var("LOCALAPPDATA") {
+        .Some(base) => "${base}\\Aeven"
+        .None => "C:\\Users\\Hamacher\\aeven\\target\\aeven_data"
+    }
+}
+
+priv fn release_img_if_some(mut sh: ui.Window, img: ui.ImageId) needs { ui.WindowHost } {
+    if !img.is_none() { sh.release_image(img) }
+}
+
+priv fn release_app_icon_set(mut sh: ui.Window, ai: AppIconSet) needs { ui.WindowHost } {
+    release_img_if_some(mut sh, ai.eclipse)
+    release_img_if_some(mut sh, ai.garnet)
+    release_img_if_some(mut sh, ai.capillary)
+    release_img_if_some(mut sh, ai.eclipse_clean)
+    release_img_if_some(mut sh, ai.garnet_clean)
+    release_img_if_some(mut sh, ai.capillary_clean)
+    release_img_if_some(mut sh, ai.shield_glass)
+    release_img_if_some(mut sh, ai.shield_blood)
+    release_img_if_some(mut sh, ai.shield_crimson)
+    release_img_if_some(mut sh, ai.emblem_ruby)
+}
+
+priv fn release_ui_icon_pack(mut sh: ui.Window, u: UiIconPack) needs { ui.WindowHost } {
+    release_img_if_some(mut sh, u.back)
+    release_img_if_some(mut sh, u.forward)
+    release_img_if_some(mut sh, u.reload)
+    release_img_if_some(mut sh, u.stop)
+    release_img_if_some(mut sh, u.sidebar)
+    release_img_if_some(mut sh, u.star_off)
+    release_img_if_some(mut sh, u.star_on)
+    release_img_if_some(mut sh, u.download)
+    release_img_if_some(mut sh, u.menu)
+    release_img_if_some(mut sh, u.lock)
+    release_img_if_some(mut sh, u.globe)
+    release_img_if_some(mut sh, u.search)
+    release_img_if_some(mut sh, u.new_tab)
+    release_img_if_some(mut sh, u.close)
+    release_img_if_some(mut sh, u.audio_on)
+    release_img_if_some(mut sh, u.audio_muted)
+    release_img_if_some(mut sh, u.pin)
+    release_img_if_some(mut sh, u.sleep)
+    release_img_if_some(mut sh, u.chevron_down)
+    release_img_if_some(mut sh, u.chevron_right)
+    release_img_if_some(mut sh, u.arrow_up)
+    release_img_if_some(mut sh, u.arrow_down)
+    release_img_if_some(mut sh, u.group)
+    release_img_if_some(mut sh, u.private_mask)
+    release_img_if_some(mut sh, u.history)
+    release_img_if_some(mut sh, u.settings)
+    release_img_if_some(mut sh, u.folder)
+    release_img_if_some(mut sh, u.zoom_in)
+    release_img_if_some(mut sh, u.zoom_out)
+    release_img_if_some(mut sh, u.print)
+    release_img_if_some(mut sh, u.devtools)
+    release_img_if_some(mut sh, u.trash)
+}
+
+priv fn upload_one_app_icon_ex(
+    mut sh: ui.Window,
+    mut rgba_buf: Vec<u8>,
+    icon_id: u32,
+    slot_kind: u32,
+    dpi: u32,
+) -> ui.ImageId needs { ui.WindowHost, WebViewHost } {
+    let sz = WebViewHost.copy_app_icon_rgba_ex(icon_id, slot_kind, dpi, mut rgba_buf.items.slice_mut(0u64, 65536u64))
+    if sz > 0u32 && sz <= 128u32 {
+        let nbytes = (sz * sz * 4u32).to_u64()
+        sh.upload_image(rgba_buf.view_of()[0u64..nbytes], sz.to_u64(), sz.to_u64())
+    } else {
+        ui.ImageId.none()
+    }
+}
+
+priv fn upload_app_icons_for_slot(mut sh: ui.Window, slot_kind: u32, dpi: u32) -> AppIconSet needs { ui.WindowHost, WebViewHost } {
+    let rgba_buf = Vec.filled<u8>(65536u64, 0u8)
+    AppIconSet {
+        eclipse: upload_one_app_icon_ex(mut sh, mut rgba_buf, 0u32, slot_kind, dpi)
+        garnet: upload_one_app_icon_ex(mut sh, mut rgba_buf, 1u32, slot_kind, dpi)
+        capillary: upload_one_app_icon_ex(mut sh, mut rgba_buf, 2u32, slot_kind, dpi)
+        eclipse_clean: upload_one_app_icon_ex(mut sh, mut rgba_buf, 3u32, slot_kind, dpi)
+        garnet_clean: upload_one_app_icon_ex(mut sh, mut rgba_buf, 4u32, slot_kind, dpi)
+        capillary_clean: upload_one_app_icon_ex(mut sh, mut rgba_buf, 5u32, slot_kind, dpi)
+        shield_glass: upload_one_app_icon_ex(mut sh, mut rgba_buf, 6u32, slot_kind, dpi)
+        shield_blood: upload_one_app_icon_ex(mut sh, mut rgba_buf, 7u32, slot_kind, dpi)
+        shield_crimson: upload_one_app_icon_ex(mut sh, mut rgba_buf, 8u32, slot_kind, dpi)
+        emblem_ruby: upload_one_app_icon_ex(mut sh, mut rgba_buf, 9u32, slot_kind, dpi)
+    }
+}
+
+priv fn upload_one_shield_ex(
+    mut sh: ui.Window,
+    mut rgba_buf: Vec<u8>,
+    level: u32,
+    dpi: u32,
+) -> ui.ImageId needs { ui.WindowHost, WebViewHost } {
+    let sz = WebViewHost.copy_shield_icon_rgba_ex(level, dpi, mut rgba_buf.items.slice_mut(0u64, 36864u64))
+    if sz > 0u32 && sz <= 96u32 {
+        let nbytes = (sz * sz * 4u32).to_u64()
+        sh.upload_image(rgba_buf.view_of()[0u64..nbytes], sz.to_u64(), sz.to_u64())
+    } else {
+        ui.ImageId.none()
+    }
+}
+
+priv fn upload_shield_icons_for_dpi(mut sh: ui.Window, dpi: u32) -> (ui.ImageId, ui.ImageId, ui.ImageId) needs { ui.WindowHost, WebViewHost } {
+    let rgba_buf = Vec.filled<u8>(36864u64, 0u8)
+    let img_off = upload_one_shield_ex(mut sh, mut rgba_buf, 0u32, dpi)
+    let img_std = upload_one_shield_ex(mut sh, mut rgba_buf, 1u32, dpi)
+    let img_agg = upload_one_shield_ex(mut sh, mut rgba_buf, 2u32, dpi)
+    (img_off, img_std, img_agg)
+}
+
+priv fn upload_one_ui_icon(
+    mut sh: ui.Window,
+    mut rgba_buf: Vec<u8>,
+    style_id: u32,
+    icon_id: u32,
+    dpi: u32,
+) -> ui.ImageId needs { ui.WindowHost, WebViewHost } {
+    let sz = WebViewHost.copy_ui_icon_rgba(style_id, icon_id, dpi, mut rgba_buf.items.slice_mut(0u64, 36864u64))
+    if sz > 0u32 && sz <= 96u32 {
+        let nbytes = (sz * sz * 4u32).to_u64()
+        sh.upload_image(rgba_buf.view_of()[0u64..nbytes], sz.to_u64(), sz.to_u64())
+    } else {
+        ui.ImageId.none()
+    }
+}
+
+priv fn upload_ui_icons_for_dpi(mut sh: ui.Window, style: core.UiIconStyle, dpi: u32) -> UiIconPack needs { ui.WindowHost, WebViewHost } {
+    let rgba_buf = Vec.filled<u8>(36864u64, 0u8)
+    let sid = style.to_u32()
+    UiIconPack {
+        back: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_BACK, dpi)
+        forward: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_FORWARD, dpi)
+        reload: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_RELOAD, dpi)
+        stop: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_STOP, dpi)
+        sidebar: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_SIDEBAR, dpi)
+        star_off: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_STAR_OFF, dpi)
+        star_on: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_STAR_ON, dpi)
+        download: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_DOWNLOAD, dpi)
+        menu: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_MENU, dpi)
+        lock: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_LOCK, dpi)
+        globe: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_GLOBE, dpi)
+        search: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_SEARCH, dpi)
+        new_tab: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_NEW_TAB, dpi)
+        close: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_CLOSE, dpi)
+        audio_on: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_AUDIO_ON, dpi)
+        audio_muted: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_AUDIO_MUTED, dpi)
+        pin: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_PIN, dpi)
+        sleep: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_SLEEP, dpi)
+        chevron_down: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_CHEVRON_DOWN, dpi)
+        chevron_right: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_CHEVRON_RIGHT, dpi)
+        arrow_up: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_ARROW_UP, dpi)
+        arrow_down: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_ARROW_DOWN, dpi)
+        group: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_GROUP, dpi)
+        private_mask: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_PRIVATE, dpi)
+        history: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_HISTORY, dpi)
+        settings: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_SETTINGS, dpi)
+        folder: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_FOLDER, dpi)
+        zoom_in: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_ZOOM_IN, dpi)
+        zoom_out: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_ZOOM_OUT, dpi)
+        print: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_PRINT, dpi)
+        devtools: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_DEVTOOLS, dpi)
+        trash: upload_one_ui_icon(mut sh, mut rgba_buf, sid, UI_ICON_TRASH, dpi)
+    }
+}
+
+priv fn reload_window_textures(mut lw: LiveWindow, dpi: u32, style: core.UiIconStyle) needs { ui.WindowHost, WebViewHost } {
+    let eff_dpi = if dpi == 0u32 { 96u32 } else { dpi }
+    release_app_icon_set(mut lw.sh, lw.view.app_icons)
+    release_app_icon_set(mut lw.sh, lw.view.app_icons_small)
+    release_img_if_some(mut lw.sh, lw.view.shield_img_off)
+    release_img_if_some(mut lw.sh, lw.view.shield_img_std)
+    release_img_if_some(mut lw.sh, lw.view.shield_img_agg)
+    release_ui_icon_pack(mut lw.sh, lw.view.ui_icons)
+
+    lw.dpi = eff_dpi
+    lw.uploaded_ui_style = style
+    lw.view.ui_icon_style = style
+    lw.view.app_icons = upload_app_icons_for_slot(mut lw.sh, 1u32, eff_dpi)
+    lw.view.app_icons_small = upload_app_icons_for_slot(mut lw.sh, 2u32, eff_dpi)
+    if lw.view.app_icons_hd.emblem_ruby.is_none() && lw.view.app_icons_hd.eclipse.is_none() {
+        lw.view.app_icons_hd = upload_app_icons_for_slot(mut lw.sh, 0u32, eff_dpi)
+    }
+    let (sh_off, sh_std, sh_agg) = upload_shield_icons_for_dpi(mut lw.sh, eff_dpi)
+    lw.view.shield_img_off = sh_off
+    lw.view.shield_img_std = sh_std
+    lw.view.shield_img_agg = sh_agg
+    if lw.view.shield_img_hd_std.is_none() {
+        let (hd_off, hd_std, hd_agg) = upload_shield_icons_for_dpi(mut lw.sh, 0u32)
+        lw.view.shield_img_hd_off = hd_off
+        lw.view.shield_img_hd_std = hd_std
+        lw.view.shield_img_hd_agg = hd_agg
+    }
+    lw.view.ui_icons = upload_ui_icons_for_dpi(mut lw.sh, style, eff_dpi)
+    lw.view_dirty = true
+    lw.scene.invalidate()
+}
+
+priv fn reload_window_ui_icons_only(mut lw: LiveWindow, style: core.UiIconStyle) needs { ui.WindowHost, WebViewHost } {
+    release_ui_icon_pack(mut lw.sh, lw.view.ui_icons)
+    lw.uploaded_ui_style = style
+    lw.view.ui_icon_style = style
+    lw.view.ui_icons = upload_ui_icons_for_dpi(mut lw.sh, style, lw.dpi)
+    lw.view_dirty = true
+    lw.scene.invalidate()
+}
+
+priv fn hide_window_tooltip(mut lw: LiveWindow, now_ms: u64) needs { WebViewHost } {
+    if lw.tip_visible_id != ui.Id.none() {
+        WebViewHost.hide_tooltip()
+        lw.tip_visible_id = ui.Id.none()
+        lw.tip_last_hide_ms = now_ms
+    }
+    lw.tip_hover_id = ui.Id.none()
+    lw.tip_hover_since_ms = 0u64
+}
+
+priv fn update_window_tooltip(mut lw: LiveWindow, now_ms: u64) needs { WebViewHost } {
+    let hov = lw.scene.hovered()
+    if hov != lw.tip_hover_id {
+        if lw.tip_visible_id != ui.Id.none() {
+            WebViewHost.hide_tooltip()
+            lw.tip_visible_id = ui.Id.none()
+            lw.tip_last_hide_ms = now_ms
+        }
+        if hov != ui.Id.none() && resolve_hovered_tooltip(lw.view, hov) is .Some(_) {
+            lw.tip_hover_id = hov
+            lw.tip_hover_since_ms = now_ms
+        } else {
+            lw.tip_hover_id = ui.Id.none()
+            lw.tip_hover_since_ms = 0u64
+        }
+        return
+    }
+    if lw.tip_hover_id == ui.Id.none() || lw.tip_visible_id == lw.tip_hover_id {
+        return
+    }
+    let delay_ms: u64 = if lw.tip_last_hide_ms > 0u64 && now_ms >= lw.tip_last_hide_ms && (now_ms - lw.tip_last_hide_ms) <= 250u64 {
+        60u64
+    } else {
+        320u64
+    }
+    if now_ms >= lw.tip_hover_since_ms && (now_ms - lw.tip_hover_since_ms) >= delay_ms {
+        if resolve_hovered_tooltip(lw.view, lw.tip_hover_id) is .Some((title, shortcut)) {
+            if lw.scene.rect_of(lw.tip_hover_id) is .Some(r) {
+                let title_b = std.bytes.of_str(title)
+                let sc_b = std.bytes.of_str(shortcut)
+                let is_light: u32 = if lw.view.theme.is_light() { 1u32 } else { 0u32 }
+                let _ = WebViewHost.show_tooltip(
+                    lw.sh.host_handle(),
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    title_b.view_of(),
+                    sc_b.view_of(),
+                    is_light,
+                )
+                lw.tip_visible_id = lw.tip_hover_id
+            }
+        }
+    }
+}
+
+priv fn open_os_window(
+    window_id: u64,
+    is_private: bool,
+    theme: core.ThemeId,
+    app_icon: core.AppIconId,
+    ui_icon_style: core.UiIconStyle,
+) -> Option<LiveWindow> needs { ui.WindowHost, WebViewHost } {
+    let title = if is_private { "Aeven (Privada)" } else { "Aeven" }
+    let sh = ui.Window.open(
+        1220.0,
+        780.0,
+        title,
+        if theme.is_light() { .Light } else { .Dark },
+        ui.SurfaceMode.Standard {
+            unified_toolbar: true
+            tabbed: true
+            min_w_pt: 780.0
+            min_h_pt: 480.0
+        },
+    )
+    if !sh.is_open() { return .None }
+    let dpi = WebViewHost.get_host_dpi(sh.host_handle())
+    let _ = WebViewHost.set_window_icon_for_host(sh.host_handle(), app_icon.to_u32())
+    let scene = ui.Scene.new<UiMsg>(1220.0, 780.0)
+    let lw = LiveWindow {
+        window_id
+        is_private
+        sh: move sh
+        scene: move scene
+        view: WindowViewState {
+            window_id
+            is_private
+            theme
+            app_icon
+            ui_icon_style
+        }
+    }
+    reload_window_textures(mut lw, dpi, ui_icon_style)
+    .Some(move lw)
+}
+
+priv fn find_live_win_idx(wins: Vec<LiveWindow>, window_id: u64) -> Option<u64> {
+    for i in 0..wins.len() {
+        if wins[i].window_id == window_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_model_win_idx(model: core.BrowserModel, window_id: u64) -> Option<u64> {
+    for i in 0..model.windows.len() {
+        if model.windows[i].id == window_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_win_for_tab(model: core.BrowserModel, tab_id: u64) -> Option<u64> {
+    for i in 0..model.windows.len() {
+        for j in 0..model.windows[i].tabs.len() {
+            if model.windows[i].tabs[j].id == tab_id {
+                return .Some(model.windows[i].id)
+            }
+        }
+    }
+    .None
+}
+
+priv fn sync_view_from_model(
+    mut lw: LiveWindow,
+    model: core.BrowserModel,
+    bookmarks: [store.BookmarkEntry],
+    history: [store.HistoryEntry],
+    downloads: [core.DownloadItem],
+    shields_ui: ShieldsUiState,
+) {
+    let .Some(wi) = find_model_win_idx(model, lw.window_id) else { return }
+    let mw = model.windows[wi]
+    lw.view.window_id = mw.id
+    lw.view.is_private = mw.kind is core.WindowKind.Private
+    lw.view.theme = model.theme
+    lw.view.app_icon = model.app_icon
+    lw.view.ui_icon_style = model.ui_icon_style
+    lw.view.omnibox_focused = lw.omnibox_was_focused
+    lw.view.search_engine = model.search_engine
+    lw.view.hibernation_minutes = model.hibernation.timeout_ms / 60_000u64
+    lw.view.bookmarks_bar_open = model.bookmarks_bar_open
+    lw.view.vertical_tabs = model.vertical_tabs
+    lw.view.total_blocked = model.total_blocked
+    lw.view.sidebar_open = mw.sidebar_open
+    lw.view.sidebar_tab = mw.sidebar_tab
+    lw.view.drawer = mw.drawer
+    lw.view.active_tab_id = mw.active_tab_id
+
+    let groups_copy: Vec<core.TabGroup> = []
+    for gi in 0u64..mw.tab_groups.len() {
+        groups_copy.push(mw.tab_groups[gi].clone())
+    }
+    lw.view.tab_groups = move groups_copy
+
+    let snaps: Vec<TabSnap> = []
+    let act_url: str = core.NEWTAB_URL
+    let act_loading = false
+    let act_back = false
+    let act_fwd = false
+    let act_muted = false
+    let act_zoom = 100u32
+    let act_blocked = 0u64
+    let act_hosts: Vec<str> = []
+    let act_entries: Vec<core.BlockedDomainEntry> = []
+
+    for j in 0..mw.tabs.len() {
+        let t = mw.tabs[j]
+        let hosts_copy: Vec<str> = []
+        for k in 0..t.blocked_hosts.len() {
+            hosts_copy.push(t.blocked_hosts[k].clone())
+        }
+        if t.id == mw.active_tab_id {
+            act_url = t.url.clone()
+            act_loading = t.loading
+            act_back = t.can_go_back
+            act_fwd = t.can_go_forward
+            act_muted = t.muted
+            act_zoom = t.zoom_pct
+            act_blocked = t.blocked_count
+            for k in 0..hosts_copy.len() {
+                act_hosts.push(hosts_copy[k].clone())
+            }
+            for k in 0..t.blocked_entries.len() {
+                act_entries.push(core.BlockedDomainEntry {
+                    host: t.blocked_entries[k].host.clone()
+                    count: t.blocked_entries[k].count
+                })
+            }
+        }
+        snaps.push(TabSnap {
+            id: t.id
+            url: t.url.clone()
+            title: t.title.clone()
+            pinned: t.pinned
+            group_id: t.group_id
+            audible: t.audible
+            muted: t.muted
+            zoom_pct: t.zoom_pct
+            loading: t.loading
+            hibernated: t.hibernated
+            can_go_back: t.can_go_back
+            can_go_forward: t.can_go_forward
+            blocked_count: t.blocked_count
+            blocked_hosts: move hosts_copy
+            favicon: lw.tab_favicons.lookup(t.id) ?? ui.ImageId.none()
+        })
+    }
+
+    lw.view.tabs = move snaps
+    lw.view.active_url = act_url.clone()
+    let host = shields.extract_host(act_url)
+    lw.view.active_host = host.clone()
+    lw.view.active_loading = act_loading
+    lw.view.active_can_back = act_back
+    lw.view.active_can_fwd = act_fwd
+    lw.view.active_muted = act_muted
+    lw.view.active_zoom_pct = act_zoom
+    lw.view.active_blocked = act_blocked
+    lw.view.active_blocked_hosts = move act_hosts
+    lw.view.active_blocked_entries = move act_entries
+    let ov_copy: Vec<store.DomainRuleRow> = []
+    let ov_keys = model.domain_overrides.keys_view()
+    for ki in 0..ov_keys.len {
+        let k = ov_keys[ki]
+        if model.domain_overrides.lookup(k) is .Some(act) {
+            ov_copy.push(store.DomainRuleRow { host: k.clone(), action: act })
+        }
+    }
+    lw.view.domain_overrides = move ov_copy
+    lw.view.shields_total_rules = shields_ui.stats.total_rules
+    lw.view.shields_loaded_sources = shields_ui.stats.loaded_sources
+    lw.view.shields_updating = shields_ui.updating
+    lw.view.shields_status_msg = shields_ui.status_msg.clone()
+    lw.view.shields_lists_updated_ms = shields_ui.lists_updated_ms
+    lw.view.active_shield_level = model.shield_level_for_host(host)
+
+    let dl_copy: Vec<core.DownloadItem> = []
+    for i in 0..downloads.len {
+        let d = downloads[i]
+        if d.in_private && !lw.view.is_private { continue }
+        dl_copy.push(core.DownloadItem {
+            db_id: d.db_id
+            native_id: d.native_id
+            url: d.url.clone()
+            file_name: d.file_name.clone()
+            file_path: d.file_path.clone()
+            total_bytes: d.total_bytes
+            received_bytes: d.received_bytes
+            state: d.state
+            in_private: d.in_private
+        })
+    }
+    lw.view.downloads = move dl_copy
+
+    let is_bm = false
+    let bm_copy: Vec<store.BookmarkEntry> = []
+    for i in 0..bookmarks.len {
+        let b = bookmarks[i]
+        if b.url == act_url { is_bm = true }
+        bm_copy.push(store.BookmarkEntry {
+            id: b.id
+            url: b.url.clone()
+            title: b.title.clone()
+            folder: b.folder.clone()
+            created_at_ms: b.created_at_ms
+        })
+    }
+    lw.view.active_is_bookmarked = is_bm
+    lw.view.bookmarks = move bm_copy
+
+    let h_copy: Vec<store.HistoryEntry> = []
+    for i in 0..history.len {
+        let h = history[i]
+        h_copy.push(store.HistoryEntry {
+            id: h.id
+            url: h.url.clone()
+            title: h.title.clone()
+            visited_at_ms: h.visited_at_ms
+            visit_count: h.visit_count
+        })
+    }
+    lw.view.recent_history = move h_copy
+
+    if !lw.view.omnibox_dirty {
+        let target_url = if core.is_internal_url(act_url) { "" } else { act_url }
+        if lw.view.omnibox_field.value != target_url {
+            lw.view.omnibox_field.set(target_url)
+        }
+    }
+    lw.scene.invalidate()
+}
+
+priv fn collect_session_rows(model: core.BrowserModel) -> Vec<store.SessionTabRow> {
+    let rows: Vec<store.SessionTabRow> = []
+    let win_ix: u64 = 0u64
+    for i in 0..model.windows.len() {
+        let w = model.windows[i]
+        if w.kind is core.WindowKind.Private { continue }
+        for j in 0..w.tabs.len() {
+            let t = w.tabs[j]
+            let g_title: str = ""
+            let g_color: str = ""
+            let g_collapsed = false
+            if t.group_id != 0u64 {
+                for gi in 0..w.tab_groups.len() {
+                    if w.tab_groups[gi].id == t.group_id {
+                        g_title = w.tab_groups[gi].title.clone()
+                        g_color = w.tab_groups[gi].color.clone()
+                        g_collapsed = w.tab_groups[gi].collapsed
+                        break
+                    }
+                }
+            }
+            rows.push(store.SessionTabRow {
+                window_ix: win_ix
+                tab_ix: j
+                url: t.url.clone()
+                title: t.title.clone()
+                pinned: t.pinned
+                active: t.id == w.active_tab_id
+                muted: t.muted
+                zoom_pct: t.zoom_pct
+                group_id: t.group_id
+                group_title: g_title
+                group_color: g_color
+                group_collapsed: g_collapsed
+            })
+        }
+        win_ix += 1u64
+    }
+    rows
+}
+
+priv fn persist_prefs_now(
+    model: core.BrowserModel,
+    shields_ui: ShieldsUiState,
+    mut db: store.Store,
+) needs { std.sys.Fs, std.sys.Stdio } {
+    let sidebar_open = if !model.windows.is_empty() { model.windows[0].sidebar_open } else { false }
+    let sidebar_tab = if !model.windows.is_empty() { model.windows[0].sidebar_tab.to_str() } else { "bookmarks" }
+    let prefs = store.BrowserPrefs {
+        theme: model.theme.to_str()
+        app_icon: model.app_icon.to_str()
+        ui_icon_style: model.ui_icon_style.to_str()
+        search_engine: model.search_engine.to_str()
+        hibernation_minutes: model.hibernation.timeout_ms / 60_000u64
+        sidebar_open
+        sidebar_tab
+        bookmarks_bar_open: model.bookmarks_bar_open
+        vertical_tabs: model.vertical_tabs
+        total_blocked: model.total_blocked
+        shields_lists_updated_ms: shields_ui.lists_updated_ms
+    }
+    let _ = db.save_prefs(prefs) catch {
+        e => std.sys.Stdio.eprintln("warn: save_prefs failed: ${e}")
+    }
+}
+
+priv fn restore_tab_session_meta(mut win: core.BrowserWindow, tab_idx: u64, row: store.SessionTabRow) {
+    if tab_idx >= win.tabs.len() { return }
+    win.tabs[tab_idx].pinned = row.pinned
+    win.tabs[tab_idx].muted = row.muted
+    win.tabs[tab_idx].zoom_pct = if row.zoom_pct >= 25u32 && row.zoom_pct <= 500u32 { row.zoom_pct } else { 100u32 }
+    win.tabs[tab_idx].group_id = row.group_id
+    if !row.title.is_empty() {
+        win.tabs[tab_idx].title = row.title.clone()
+    }
+    if row.group_id != 0u64 {
+        let exists = false
+        for gi in 0..win.tab_groups.len() {
+            if win.tab_groups[gi].id == row.group_id {
+                exists = true
+                break
+            }
+        }
+        if !exists {
+            let gtitle = if row.group_title.is_empty() { "Grupo ${row.group_id}" } else { row.group_title.clone() }
+            let gcolor = if row.group_color.is_empty() { "accent" } else { row.group_color.clone() }
+            win.tab_groups.push(core.TabGroup {
+                id: row.group_id
+                title: gtitle
+                color: gcolor
+                collapsed: row.group_collapsed
+            })
+        }
+        if win.next_group_id <= row.group_id {
+            win.next_group_id = row.group_id + 1u64
+        }
+    }
+}
+
+priv fn close_menu_drawer_if_open(mut model: core.BrowserModel, window_id: u64) {
+    if find_model_win_idx(model, window_id) is .Some(mwi) {
+        if model.windows[mwi].drawer is core.DrawerKind.Menu {
+            model.windows[mwi].drawer = core.DrawerKind.None
+        }
+    }
+}
+
+priv fn close_find_bar_for_window(window_id: u64, model: core.BrowserModel, mut wins: Vec<LiveWindow>) needs { WebViewHost } {
+    if find_live_win_idx(wins, window_id) is .Some(wi) {
+        if wins[wi].view.find_open {
+            wins[wi].view.find_open = false
+            wins[wi].view_dirty = true
+            wins[wi].scene.invalidate()
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                let _ = WebViewHost.find_clear(model.windows[mwi].active_tab_id)
+            }
+        }
+    }
+}
+
+priv fn update_suggestions(
+    mut lw: LiveWindow,
+    bookmarks: [store.BookmarkEntry],
+    history: [store.HistoryEntry],
+) {
+    let q = lw.view.omnibox_field.value.trim()
+    if q.is_empty() || !lw.view.omnibox_dirty {
+        lw.view.suggestions = []
+        lw.view.suggestion_idx = -1i64
+        lw.view.inline_completion = ""
+        return
+    }
+    let inputs: Vec<core.SuggestionInput> = []
+    for i in 0..bookmarks.len {
+        inputs.push(core.SuggestionInput {
+            title: bookmarks[i].title.clone()
+            url: bookmarks[i].url.clone()
+            visit_count: 10i64
+            is_bookmark: true
+        })
+    }
+    for i in 0..history.len {
+        inputs.push(core.SuggestionInput {
+            title: history[i].title.clone()
+            url: history[i].url.clone()
+            visit_count: history[i].visit_count
+            is_bookmark: false
+        })
+    }
+    lw.view.suggestions = core.rank_suggestions(q, inputs.view_of(), 5u64)
+    lw.view.suggestion_idx = -1i64
+    lw.view.inline_completion = core.inline_autocomplete_suffix(q, lw.view.suggestions.view_of())
+}
+
+priv fn sync_titlebar_hit_rects(mut lw: LiveWindow) needs { WebViewHost } {
+    let tab_count = lw.view.tabs.len()
+    let is_vert = sidebar_tabs_active(lw.view)
+    let target_w: f32 = if is_vert {
+        let btn_id = ui.key("aeven_root").child("vtitlebar").child("btn_tabs_top")
+        match lw.scene.rect_of(btn_id) {
+            .Some(r) => r.x + r.w + 8.0
+            .None => 230.0
+        }
+    } else {
+        let add_id = ui.key("aeven_root").child("tabbar").child("btn_new_tab")
+        match lw.scene.rect_of(add_id) {
+            .Some(r) => r.x + r.w + 8.0
+            .None => {
+                let priv_extra: f32 = if lw.is_private { 70.0 } else { 0.0 }
+                let grp_extra: f32 = lw.view.tab_groups.len().to_f32() * 110.0
+                16.0 + priv_extra + grp_extra + (tab_count.to_f32() * 190.0) + 48.0
+            }
+        }
+    }
+    if tab_count == lw.last_titlebar_tabs && is_vert == lw.last_titlebar_vertical && (target_w - lw.last_titlebar_w).abs() <= 0.5 {
+        return
+    }
+    lw.last_titlebar_tabs = tab_count
+    lw.last_titlebar_vertical = is_vert
+    lw.last_titlebar_w = target_w
+    let rects: [f32; 4] = [0.0, 0.0, target_w, TABBAR_HEIGHT_PT]
+    let _ = WebViewHost.set_titlebar_for_host(lw.sh.host_handle(), TABBAR_HEIGHT_PT, 0u32, rects)
+}
+
+priv fn sync_webview_bounds_for_window(mut lw: LiveWindow, model: core.BrowserModel) needs { WebViewHost } {
+    let .Some(wi) = find_model_win_idx(model, lw.window_id) else { return }
+    let mw = model.windows[wi]
+    let active_id = mw.active_tab_id
+    let active_has_wv = false
+    for j in 0..mw.tabs.len() {
+        let t = mw.tabs[j]
+        if t.id == active_id {
+            active_has_wv = t.webview_alive && !t.hibernated && !core.is_internal_url(t.url)
+        } else if t.webview_alive {
+            let _ = WebViewHost.set_bounds(t.id, 0.0, 0.0, 0.0, 0.0, 0u32)
+        }
+    }
+
+    if active_has_wv {
+        if lw.scene.surface(WEBVIEW_SLOT) is .Some(sp) {
+            let changed = lw.last_active_wv_tab != active_id
+                || lw.last_surf_vis != sp.visible
+                || (lw.last_surf_x - sp.rect.x).abs() > 0.25
+                || (lw.last_surf_y - sp.rect.y).abs() > 0.25
+                || (lw.last_surf_w - sp.rect.w).abs() > 0.25
+                || (lw.last_surf_h - sp.rect.h).abs() > 0.25
+            if changed {
+                let vis_u: u32 = if sp.visible { 1u32 } else { 0u32 }
+                let _ = WebViewHost.set_bounds(active_id, sp.rect.x, sp.rect.y, sp.rect.w, sp.rect.h, vis_u)
+                lw.last_active_wv_tab = active_id
+                lw.last_surf_x = sp.rect.x
+                lw.last_surf_y = sp.rect.y
+                lw.last_surf_w = sp.rect.w
+                lw.last_surf_h = sp.rect.h
+                lw.last_surf_vis = sp.visible
+            }
+        }
+    } else if lw.last_active_wv_tab != 0u64 {
+        let _ = WebViewHost.set_bounds(lw.last_active_wv_tab, 0.0, 0.0, 0.0, 0.0, 0u32)
+        lw.last_active_wv_tab = 0u64
+        lw.last_surf_vis = false
+    }
+}
+
+priv fn apply_effects(
+    move effects: Vec<core.BrowserEffect>,
+    mut model: core.BrowserModel,
+    mut wins: Vec<LiveWindow>,
+    mut db: store.Store,
+    shields_box: u64,
+    shields_ui: ShieldsUiState,
+    mut bookmarks: Vec<store.BookmarkEntry>,
+    mut history: Vec<store.HistoryEntry>,
+) needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, WebViewHost } {
+    for i in 0..effects.len() {
+        let eff = effects[i]
+        match eff {
+            core.BrowserEffect.CreateWebView { window_id, tab_id, in_private, url } => {
+                if find_live_win_idx(wins, window_id) is .Some(wi) {
+                    let host = shields.extract_host(url)
+                    let lvl = model.shield_level_for_host(host)
+                    shields_rt_set_tab(shields_box, tab_id, lvl)
+                    let url_bytes = std.bytes.of_str(url)
+                    let priv_u: u32 = if in_private { 1u32 } else { 0u32 }
+                    let _ = WebViewHost.create_tab(wins[wi].sh.host_handle(), tab_id, priv_u, url_bytes.view_of())
+                    let js = shields_rt_build_script(shields_box, lvl, host)
+                    if !js.is_empty() {
+                        let js_bytes = std.bytes.of_str(js)
+                        let _ = WebViewHost.set_tab_script(tab_id, js_bytes.view_of())
+                    }
+                    wins[wi].last_active_wv_tab = 0u64
+                }
+            }
+            core.BrowserEffect.DestroyWebView { tab_id } => {
+                let _ = WebViewHost.destroy_tab(tab_id)
+                shields_rt_remove_tab(shields_box, tab_id)
+                for wi in 0..wins.len() {
+                    if wins[wi].tab_favicons.remove(tab_id) is .Some(old_id) {
+                        wins[wi].sh.release_image(old_id)
+                        wins[wi].scene.invalidate()
+                    }
+                }
+            }
+            core.BrowserEffect.NavigateWebView { tab_id, url } => {
+                let host = shields.extract_host(url)
+                let lvl = model.shield_level_for_host(host)
+                shields_rt_set_tab(shields_box, tab_id, lvl)
+                let js = shields_rt_build_script(shields_box, lvl, host)
+                let js_bytes = std.bytes.of_str(js)
+                let _ = WebViewHost.set_tab_script(tab_id, js_bytes.view_of())
+                let url_bytes = std.bytes.of_str(url)
+                let _ = WebViewHost.navigate(tab_id, url_bytes.view_of())
+            }
+            core.BrowserEffect.ReloadWebView { tab_id } => {
+                let _ = WebViewHost.reload(tab_id)
+            }
+            core.BrowserEffect.StopWebView { tab_id } => {
+                let _ = WebViewHost.stop(tab_id)
+            }
+            core.BrowserEffect.GoBack { tab_id } => {
+                let _ = WebViewHost.go_back(tab_id)
+            }
+            core.BrowserEffect.GoForward { tab_id } => {
+                let _ = WebViewHost.go_forward(tab_id)
+            }
+            core.BrowserEffect.OpenDevTools { tab_id } => {
+                let _ = WebViewHost.open_devtools(tab_id)
+            }
+            core.BrowserEffect.SetTabMuted { tab_id, muted } => {
+                let _ = WebViewHost.set_muted(tab_id, if muted { 1u32 } else { 0u32 })
+            }
+            core.BrowserEffect.SetTabZoom { tab_id, zoom_pct } => {
+                let _ = WebViewHost.set_zoom(tab_id, zoom_pct)
+            }
+            core.BrowserEffect.SyncTabShields { tab_id, host, level } => {
+                shields_rt_set_tab(shields_box, tab_id, level)
+                if !host.is_empty() {
+                    shields_rt_set_site(shields_box, host, level)
+                }
+                let js = shields_rt_build_script(shields_box, level, host)
+                let js_bytes = std.bytes.of_str(js)
+                let _ = WebViewHost.set_tab_script(tab_id, js_bytes.view_of())
+            }
+            core.BrowserEffect.OpenOsWindow { window_id, is_private } => {
+                if open_os_window(window_id, is_private, model.theme, model.app_icon, model.ui_icon_style) is .Some(lw) {
+                    wins.push(move lw)
+                }
+            }
+            core.BrowserEffect.CloseOsWindow { window_id } => {
+                if find_live_win_idx(wins, window_id) is .Some(wi) {
+                    hide_window_tooltip(mut wins[wi], now_ms_mono())
+                    release_app_icon_set(mut wins[wi].sh, wins[wi].view.app_icons)
+                    release_app_icon_set(mut wins[wi].sh, wins[wi].view.app_icons_small)
+                    release_app_icon_set(mut wins[wi].sh, wins[wi].view.app_icons_hd)
+                    release_img_if_some(mut wins[wi].sh, wins[wi].view.shield_img_off)
+                    release_img_if_some(mut wins[wi].sh, wins[wi].view.shield_img_std)
+                    release_img_if_some(mut wins[wi].sh, wins[wi].view.shield_img_agg)
+                    release_img_if_some(mut wins[wi].sh, wins[wi].view.shield_img_hd_off)
+                    release_img_if_some(mut wins[wi].sh, wins[wi].view.shield_img_hd_std)
+                    release_img_if_some(mut wins[wi].sh, wins[wi].view.shield_img_hd_agg)
+                    release_ui_icon_pack(mut wins[wi].sh, wins[wi].view.ui_icons)
+                    wins[wi].sh.close()
+                    let _ = try { let _ = wins.remove(wi)?; () } catch {
+                        std.NotFound { .. } => std.sys.Stdio.eprintln("warn: window index not found on close")
+                    }
+                }
+            }
+            core.BrowserEffect.SyncWindowTheme { theme } => {
+                for wi in 0..wins.len() {
+                    let _ = wins[wi].sh.set_theme(if theme.is_light() { .Light } else { .Dark })
+                    wins[wi].scene.invalidate()
+                }
+            }
+            core.BrowserEffect.SyncWindowIcon { icon } => {
+                for wi in 0..wins.len() {
+                    let _ = WebViewHost.set_window_icon_for_host(wins[wi].sh.host_handle(), icon.to_u32())
+                    wins[wi].scene.invalidate()
+                }
+            }
+            core.BrowserEffect.PersistVisit { url, title, now_ms } => {
+                let _ = db.record_visit(url, title, now_ms) catch {
+                    e => std.sys.Stdio.eprintln("warn: record_visit failed: ${e}")
+                }
+                history = db.recent_history(40u64) catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warn: recent_history failed: ${e}")
+                        history
+                    }
+                }
+            }
+            core.BrowserEffect.PersistSession => {
+                let rows = collect_session_rows(model)
+                let _ = db.save_session(rows.view_of()) catch {
+                    e => std.sys.Stdio.eprintln("warn: save_session failed: ${e}")
+                }
+            }
+            core.BrowserEffect.PersistPrefs => {
+                persist_prefs_now(model, shields_ui, mut db)
+            }
+            core.BrowserEffect.PersistSiteShield { host, level } => {
+                shields_rt_set_site(shields_box, host, level)
+                let _ = db.set_site_shield(host, level.to_str()) catch {
+                    e => std.sys.Stdio.eprintln("warn: set_site_shield failed: ${e}")
+                }
+            }
+            core.BrowserEffect.SyncDomainOverride { host, action } => {
+                shields_rt_set_domain_override(shields_box, host, shields.DomainOverride.from_str(action))
+            }
+            core.BrowserEffect.PersistDomainOverride { host, action } => {
+                if action == "default" {
+                    let _ = db.delete_domain_rule(host) catch {
+                        e => std.sys.Stdio.eprintln("warn: delete_domain_rule failed: ${e}")
+                    }
+                } else {
+                    let _ = db.set_domain_rule(host, action) catch {
+                        e => std.sys.Stdio.eprintln("warn: set_domain_rule failed: ${e}")
+                    }
+                }
+            }
+            core.BrowserEffect.PersistBookmarkAdd { url, title } => {
+                let _ = db.add_bookmark(url, title, "Bookmarks", now_ms_unix()) catch {
+                    e => std.sys.Stdio.eprintln("warn: add_bookmark failed: ${e}")
+                }
+                bookmarks = db.list_bookmarks() catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warn: list_bookmarks failed: ${e}")
+                        bookmarks
+                    }
+                }
+            }
+            core.BrowserEffect.PersistBookmarkRemove { url } => {
+                let _ = db.remove_bookmark(url) catch {
+                    e => std.sys.Stdio.eprintln("warn: remove_bookmark failed: ${e}")
+                }
+                bookmarks = db.list_bookmarks() catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warn: list_bookmarks failed: ${e}")
+                        bookmarks
+                    }
+                }
+            }
+        }
+    }
+    if !effects.is_empty() {
+        mark_all_dirty(mut wins)
+    }
+}
+
+priv fn handle_ui_msg(
+    window_id: u64,
+    move msg: UiMsg,
+    mut model: core.BrowserModel,
+    mut wins: Vec<LiveWindow>,
+    mut db: store.Store,
+    shields_box: u64,
+    mut shields_ui: ShieldsUiState,
+    mut bookmarks: Vec<store.BookmarkEntry>,
+    mut history: Vec<store.HistoryEntry>,
+    mut downloads: Vec<core.DownloadItem>,
+) -> bool needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, WebViewHost } {
+    let now = now_ms_mono()
+    if find_live_win_idx(wins, window_id) is .Some(wi_tip) {
+        hide_window_tooltip(mut wins[wi_tip], now)
+    }
+    let effs: Vec<core.BrowserEffect> = []
+
+    match move msg {
+        UiMsg.Quit => return false
+        UiMsg.NewTab => {
+            close_menu_drawer_if_open(mut model, window_id)
+            close_find_bar_for_window(window_id, model, mut wins)
+            let (_, e) = model.new_tab(window_id, core.NEWTAB_URL, true, now)
+            effs = move e
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.omnibox_dirty = false
+                wins[wi].view.omnibox_field.set("")
+                wins[wi].view.suggestions = []
+                wins[wi].view.suggestion_idx = -1i64
+                wins[wi].view.inline_completion = ""
+            }
+        }
+        UiMsg.ReopenClosedTab => {
+            close_menu_drawer_if_open(mut model, window_id)
+            close_find_bar_for_window(window_id, model, mut wins)
+            let (_, e) = model.reopen_closed_tab(window_id, now)
+            effs = move e
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.omnibox_dirty = false
+                wins[wi].view.suggestions = []
+                wins[wi].view.suggestion_idx = -1i64
+                wins[wi].view.inline_completion = ""
+            }
+        }
+        UiMsg.CloseTab { tab_id } => {
+            close_find_bar_for_window(window_id, model, mut wins)
+            effs = model.close_tab(window_id, tab_id, now)
+        }
+        UiMsg.ActivateTab { tab_id } => {
+            close_find_bar_for_window(window_id, model, mut wins)
+            effs = model.activate_tab(window_id, tab_id, now)
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.omnibox_dirty = false
+                wins[wi].view.suggestions = []
+                wins[wi].view.suggestion_idx = -1i64
+                wins[wi].view.inline_completion = ""
+            }
+        }
+        UiMsg.TogglePinTab { tab_id } => {
+            effs = model.toggle_pin_tab(window_id, tab_id)
+        }
+        UiMsg.ToggleMuteTab { tab_id } => {
+            effs = model.toggle_mute_tab(window_id, tab_id)
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                if model.windows[mwi].kind is core.WindowKind.Normal {
+                    effs.push(core.BrowserEffect.PersistSession)
+                }
+            }
+        }
+        UiMsg.SleepTab { tab_id } => {
+            effs = model.sleep_tab_manual(window_id, tab_id)
+        }
+        UiMsg.CycleTab { delta } => {
+            close_find_bar_for_window(window_id, model, mut wins)
+            effs = model.cycle_tab(window_id, delta, now)
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.omnibox_dirty = false
+                wins[wi].view.suggestions = []
+                wins[wi].view.suggestion_idx = -1i64
+                wins[wi].view.inline_completion = ""
+            }
+        }
+        UiMsg.ToggleVerticalTabs => {
+            let next_vt = !model.vertical_tabs
+            effs = model.set_vertical_tabs(next_vt)
+            for mwi in 0..model.windows.len() {
+                if next_vt {
+                    model.windows[mwi].sidebar_open = true
+                    model.windows[mwi].sidebar_tab = core.SidebarTab.Tabs
+                } else if model.windows[mwi].sidebar_tab is core.SidebarTab.Tabs {
+                    model.windows[mwi].sidebar_open = false
+                }
+            }
+        }
+        UiMsg.MoveTab { tab_id, delta } => {
+            effs = model.move_tab(window_id, tab_id, delta)
+        }
+        UiMsg.CreateTabGroup { tab_id } => {
+            effs = model.create_tab_group(window_id, tab_id, "", "")
+        }
+        UiMsg.CycleTabGroup { tab_id } => {
+            effs = model.cycle_tab_group(window_id, tab_id)
+        }
+        UiMsg.ToggleGroupCollapsed { group_id } => {
+            model.toggle_group_collapsed(window_id, group_id)
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                if model.windows[mwi].kind is core.WindowKind.Normal {
+                    effs.push(core.BrowserEffect.PersistSession)
+                }
+            }
+        }
+        UiMsg.CycleGroupColor { group_id } => {
+            model.cycle_group_color(window_id, group_id)
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                if model.windows[mwi].kind is core.WindowKind.Normal {
+                    effs.push(core.BrowserEffect.PersistSession)
+                }
+            }
+        }
+        UiMsg.UngroupTabGroup { group_id } => {
+            effs = model.ungroup_tab_group(window_id, group_id)
+        }
+        UiMsg.GoBack => {
+            if find_model_win_idx(model, window_id) is .Some(wi) {
+                let tid = model.windows[wi].active_tab_id
+                let _ = WebViewHost.go_back(tid)
+            }
+        }
+        UiMsg.GoForward => {
+            if find_model_win_idx(model, window_id) is .Some(wi) {
+                let tid = model.windows[wi].active_tab_id
+                let _ = WebViewHost.go_forward(tid)
+            }
+        }
+        UiMsg.ReloadOrStop => {
+            if find_model_win_idx(model, window_id) is .Some(wi) {
+                let tid = model.windows[wi].active_tab_id
+                let loading = false
+                for j in 0..model.windows[wi].tabs.len() {
+                    if model.windows[wi].tabs[j].id == tid { loading = model.windows[wi].tabs[j].loading }
+                }
+                if loading { let _ = WebViewHost.stop(tid) } else { let _ = WebViewHost.reload(tid) }
+            }
+        }
+        UiMsg.OpenDevTools => {
+            close_menu_drawer_if_open(mut model, window_id)
+            if find_model_win_idx(model, window_id) is .Some(wi) {
+                let _ = WebViewHost.open_devtools(model.windows[wi].active_tab_id)
+            }
+        }
+        UiMsg.ZoomIn => {
+            effs = model.adjust_tab_zoom(window_id, 1i32)
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                if model.windows[mwi].kind is core.WindowKind.Normal {
+                    effs.push(core.BrowserEffect.PersistSession)
+                }
+            }
+        }
+        UiMsg.ZoomOut => {
+            effs = model.adjust_tab_zoom(window_id, -1i32)
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                if model.windows[mwi].kind is core.WindowKind.Normal {
+                    effs.push(core.BrowserEffect.PersistSession)
+                }
+            }
+        }
+        UiMsg.ZoomReset => {
+            effs = model.adjust_tab_zoom(window_id, 0i32)
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                if model.windows[mwi].kind is core.WindowKind.Normal {
+                    effs.push(core.BrowserEffect.PersistSession)
+                }
+            }
+        }
+        UiMsg.ToggleBookmarksBar => {
+            close_menu_drawer_if_open(mut model, window_id)
+            effs = model.toggle_bookmarks_bar()
+        }
+        UiMsg.OpenFindBar => {
+            close_menu_drawer_if_open(mut model, window_id)
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let _ = WebViewHost.focus_host(wins[wi].sh.host_handle())
+                wins[wi].view.find_open = true
+                wins[wi].pending_focus_find = true
+                wins[wi].scene.invalidate()
+            }
+        }
+        UiMsg.CloseFindBar => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.find_open = false
+                wins[wi].scene.invalidate()
+            }
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                let _ = WebViewHost.find_clear(model.windows[mwi].active_tab_id)
+            }
+        }
+        UiMsg.FindQueryEdit { text } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.find_query = text.clone()
+                wins[wi].scene.invalidate()
+            }
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                let tid = model.windows[mwi].active_tab_id
+                if text.is_empty() {
+                    let _ = WebViewHost.find_clear(tid)
+                } else {
+                    let q_bytes = std.bytes.of_str(text)
+                    let _ = WebViewHost.find_in_page(tid, q_bytes.view_of(), 1u32)
+                }
+            }
+        }
+        UiMsg.FindNext => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let q = wins[wi].view.find_query.clone()
+                if !q.is_empty() {
+                    if find_model_win_idx(model, window_id) is .Some(mwi) {
+                        let q_bytes = std.bytes.of_str(q)
+                        let _ = WebViewHost.find_in_page(model.windows[mwi].active_tab_id, q_bytes.view_of(), 1u32)
+                    }
+                }
+            }
+        }
+        UiMsg.FindPrev => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let q = wins[wi].view.find_query.clone()
+                if !q.is_empty() {
+                    if find_model_win_idx(model, window_id) is .Some(mwi) {
+                        let q_bytes = std.bytes.of_str(q)
+                        let _ = WebViewHost.find_in_page(model.windows[mwi].active_tab_id, q_bytes.view_of(), 0u32)
+                    }
+                }
+            }
+        }
+        UiMsg.CancelDownload { native_id } => {
+            let _ = WebViewHost.download_cancel(native_id)
+        }
+        UiMsg.OpenDownloadFile { path } => {
+            let p_bytes = std.bytes.of_str(path)
+            let _ = WebViewHost.open_file_path(p_bytes.view_of(), 0u32)
+        }
+        UiMsg.RevealDownloadFile { path } => {
+            let p_bytes = std.bytes.of_str(path)
+            let _ = WebViewHost.open_file_path(p_bytes.view_of(), 1u32)
+        }
+        UiMsg.ClearDownloads => {
+            close_menu_drawer_if_open(mut model, window_id)
+            let _ = db.clear_downloads() catch {
+                e => std.sys.Stdio.eprintln("warn: clear_downloads failed: ${e}")
+            }
+            let active_only: Vec<core.DownloadItem> = []
+            for di in 0..downloads.len() {
+                if downloads[di].state is core.DownloadState.InProgress {
+                    active_only.push(downloads[di].clone())
+                }
+            }
+            downloads = move active_only
+        }
+        UiMsg.OmniboxChange { change } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let _ = wins[wi].view.omnibox_field.apply_change(change)
+                wins[wi].view.omnibox_dirty = true
+                update_suggestions(mut wins[wi], bookmarks.view_of(), history.view_of())
+                wins[wi].scene.invalidate()
+            }
+        }
+        UiMsg.OmniboxPointerDown { x, rect_w, clicks, shift, time_ns } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let _ = WebViewHost.focus_host(wins[wi].sh.host_handle())
+                wins[wi].view.omnibox_ptr_down = true
+                wins[wi].view.omnibox_dirty = true
+                let was_unfoc = wins[wi].omnibox_down_was_unfocused
+                wins[wi].omnibox_down_was_unfocused = false
+                apply_omnibox_pointer_down(
+                    mut wins[wi].view.omnibox_field,
+                    mut wins[wi].omnibox_ptr,
+                    wins[wi].sh.host_handle(),
+                    x,
+                    rect_w,
+                    clicks,
+                    shift,
+                    time_ns,
+                    was_unfoc,
+                )
+                wins[wi].scene.invalidate()
+            }
+        }
+        UiMsg.OmniboxPointerMove { x, rect_w } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                if wins[wi].view.omnibox_ptr_down {
+                    apply_omnibox_pointer_move(
+                        mut wins[wi].view.omnibox_field,
+                        mut wins[wi].omnibox_ptr,
+                        wins[wi].sh.host_handle(),
+                        x,
+                        rect_w,
+                    )
+                    wins[wi].scene.invalidate()
+                }
+            }
+        }
+        UiMsg.OmniboxPointerUp { x: _, rect_w } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                if wins[wi].view.omnibox_ptr_down {
+                    wins[wi].view.omnibox_ptr_down = false
+                    apply_omnibox_pointer_up(
+                        mut wins[wi].view.omnibox_field,
+                        mut wins[wi].omnibox_ptr,
+                        wins[wi].sh.host_handle(),
+                        rect_w,
+                    )
+                    wins[wi].scene.invalidate()
+                }
+            }
+        }
+        UiMsg.OmniboxPointerCancel => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.omnibox_ptr_down = false
+                wins[wi].view.omnibox_field.release()
+                wins[wi].omnibox_ptr.dragged = false
+                wins[wi].omnibox_ptr.select_all_on_up = false
+                wins[wi].scene.invalidate()
+            }
+        }
+        UiMsg.SubmitOmnibox => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let sidx = wins[wi].view.suggestion_idx
+                let q = if sidx >= 0i64 && sidx.to_u64() < wins[wi].view.suggestions.len() {
+                    wins[wi].view.suggestions[sidx.to_u64()].url.clone()
+                } else {
+                    wins[wi].view.omnibox_field.value.clone()
+                }
+                wins[wi].view.omnibox_dirty = false
+                wins[wi].view.suggestions = []
+                wins[wi].view.suggestion_idx = -1i64
+                wins[wi].view.inline_completion = ""
+                wins[wi].pending_blur_omnibox = true
+                effs = model.submit_omnibox(window_id, q, now)
+                if find_model_win_idx(model, window_id) is .Some(mwi) {
+                    let atid = model.windows[mwi].active_tab_id
+                    for j in 0..model.windows[mwi].tabs.len() {
+                        if model.windows[mwi].tabs[j].id == atid && core.is_internal_url(model.windows[mwi].tabs[j].url) {
+                            model.windows[mwi].tabs[j].audible = false
+                            model.windows[mwi].tabs[j].muted = false
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        UiMsg.CancelOmnibox => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let target_url = if core.is_internal_url(wins[wi].view.active_url) { "" } else { wins[wi].view.active_url.clone() }
+                wins[wi].view.omnibox_dirty = false
+                wins[wi].view.suggestions = []
+                wins[wi].view.suggestion_idx = -1i64
+                wins[wi].view.inline_completion = ""
+                wins[wi].view.omnibox_field.set(target_url)
+                wins[wi].pending_blur_omnibox = true
+                wins[wi].scene.invalidate()
+            }
+        }
+        UiMsg.FocusOmnibox => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let _ = WebViewHost.focus_host(wins[wi].sh.host_handle())
+                wins[wi].view.omnibox_dirty = true
+                wins[wi].view.omnibox_field.select_all()
+                wins[wi].pending_focus_omnibox = true
+                wins[wi].pending_blur_omnibox = false
+                wins[wi].scene.invalidate()
+            }
+        }
+        UiMsg.OmniboxNavSuggestion { delta } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                if wins[wi].view.omnibox_dirty && !wins[wi].view.suggestions.is_empty() {
+                    wins[wi].view.suggestion_idx = core.step_suggestion_index(
+                        wins[wi].view.suggestion_idx,
+                        wins[wi].view.suggestions.len(),
+                        delta,
+                    )
+                    wins[wi].scene.invalidate()
+                }
+            }
+        }
+        UiMsg.OmniboxAcceptInline => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                if !wins[wi].view.inline_completion.is_empty() {
+                    let next_val = wins[wi].view.omnibox_field.value.clone()
+                    next_val.push(wins[wi].view.inline_completion)
+                    wins[wi].view.omnibox_field.set(next_val)
+                    wins[wi].view.omnibox_dirty = true
+                    update_suggestions(mut wins[wi], bookmarks.view_of(), history.view_of())
+                    wins[wi].scene.invalidate()
+                }
+            }
+        }
+        UiMsg.PickSuggestion { url } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.omnibox_dirty = false
+                wins[wi].view.suggestions = []
+                wins[wi].view.suggestion_idx = -1i64
+                wins[wi].view.inline_completion = ""
+                wins[wi].view.omnibox_field.set(url.clone())
+                wins[wi].pending_blur_omnibox = true
+            }
+            effs = model.submit_omnibox(window_id, url, now)
+        }
+        UiMsg.NewTabSearchEdit { text } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.newtab_query = text
+            }
+        }
+        UiMsg.SubmitNewTabSearch => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let q = wins[wi].view.newtab_query.clone()
+                wins[wi].view.newtab_query = ""
+                wins[wi].view.omnibox_dirty = false
+                effs = model.submit_omnibox(window_id, q, now)
+            }
+        }
+        UiMsg.OpenQuickUrl { url } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.omnibox_dirty = false
+                wins[wi].view.suggestions = []
+                wins[wi].view.suggestion_idx = -1i64
+                wins[wi].view.inline_completion = ""
+            }
+            effs = model.submit_omnibox(window_id, url, now)
+        }
+        UiMsg.NewWindow => {
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                if model.windows[mwi].drawer is core.DrawerKind.Menu {
+                    model.windows[mwi].drawer = core.DrawerKind.None
+                }
+            }
+            let (_, e) = model.open_window(core.WindowKind.Normal, core.NEWTAB_URL, now)
+            effs = move e
+        }
+        UiMsg.NewPrivateWindow => {
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                if model.windows[mwi].drawer is core.DrawerKind.Menu {
+                    model.windows[mwi].drawer = core.DrawerKind.None
+                }
+            }
+            let (_, e) = model.open_window(core.WindowKind.Private, core.NEWTAB_URL, now)
+            effs = move e
+        }
+        UiMsg.PrintPage => {
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                if model.windows[mwi].drawer is core.DrawerKind.Menu {
+                    model.windows[mwi].drawer = core.DrawerKind.None
+                }
+                let _ = WebViewHost.print_page(model.windows[mwi].active_tab_id)
+            }
+        }
+        UiMsg.ToggleSidebar => {
+            if find_model_win_idx(model, window_id) is .Some(wi) {
+                let next_open = !model.windows[wi].sidebar_open
+                model.windows[wi].sidebar_open = next_open
+                if !next_open && (model.windows[wi].sidebar_tab is core.SidebarTab.Tabs) && model.vertical_tabs {
+                    model.vertical_tabs = false
+                }
+                effs.push(core.BrowserEffect.PersistPrefs)
+            }
+        }
+        UiMsg.SetSidebarOpen { open } => {
+            if find_model_win_idx(model, window_id) is .Some(wi) {
+                model.windows[wi].sidebar_open = open
+                if !open && (model.windows[wi].sidebar_tab is core.SidebarTab.Tabs) && model.vertical_tabs {
+                    model.vertical_tabs = false
+                }
+                effs.push(core.BrowserEffect.PersistPrefs)
+            }
+        }
+        UiMsg.SetSidebarTab { tab } => {
+            if find_model_win_idx(model, window_id) is .Some(wi) {
+                model.windows[wi].sidebar_tab = tab
+                model.windows[wi].sidebar_open = true
+                if tab is core.SidebarTab.Tabs {
+                    model.vertical_tabs = true
+                } else if model.vertical_tabs {
+                    model.vertical_tabs = false
+                }
+                effs.push(core.BrowserEffect.PersistPrefs)
+            }
+        }
+        UiMsg.OpenSidebarTabAndCloseDrawer { tab } => {
+            if find_model_win_idx(model, window_id) is .Some(wi) {
+                model.windows[wi].sidebar_tab = tab
+                model.windows[wi].sidebar_open = true
+                model.windows[wi].drawer = core.DrawerKind.None
+                if tab is core.SidebarTab.Tabs {
+                    model.vertical_tabs = true
+                } else if model.vertical_tabs {
+                    model.vertical_tabs = false
+                }
+                effs.push(core.BrowserEffect.PersistPrefs)
+            }
+        }
+        UiMsg.OpenClearDataMenu => {
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                model.windows[mwi].drawer = core.DrawerKind.Menu
+            }
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.menu_sub = 4u8
+                wins[wi].scene.invalidate()
+            }
+        }
+        UiMsg.HandleEscape => {
+            let handled = false
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                if wins[wi].view.find_open {
+                    wins[wi].view.find_open = false
+                    wins[wi].scene.invalidate()
+                    if find_model_win_idx(model, window_id) is .Some(mwi) {
+                        let _ = WebViewHost.find_clear(model.windows[mwi].active_tab_id)
+                    }
+                    handled = true
+                }
+            }
+            if !handled {
+                if find_model_win_idx(model, window_id) is .Some(mwi) {
+                    if !(model.windows[mwi].drawer is core.DrawerKind.None) {
+                        model.windows[mwi].drawer = core.DrawerKind.None
+                        handled = true
+                    }
+                }
+            }
+            if !handled {
+                if find_live_win_idx(wins, window_id) is .Some(wi) {
+                    if wins[wi].view.omnibox_dirty || wins[wi].omnibox_was_focused {
+                        let target_url = if core.is_internal_url(wins[wi].view.active_url) { "" } else { wins[wi].view.active_url.clone() }
+                        wins[wi].view.omnibox_dirty = false
+                        wins[wi].view.suggestions = []
+                        wins[wi].view.suggestion_idx = -1i64
+                        wins[wi].view.inline_completion = ""
+                        wins[wi].view.omnibox_field.set(target_url)
+                        wins[wi].pending_blur_omnibox = true
+                        wins[wi].scene.invalidate()
+                    }
+                }
+            }
+        }
+        UiMsg.SetMenuSub { sub } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.menu_sub = sub
+                wins[wi].scene.invalidate()
+            }
+        }
+        UiMsg.ToggleDrawer { drawer } => {
+            let opened_settings = false
+            if find_model_win_idx(model, window_id) is .Some(wi) {
+                if model.windows[wi].drawer == drawer {
+                    model.windows[wi].drawer = core.DrawerKind.None
+                } else {
+                    model.windows[wi].drawer = drawer
+                    if drawer is core.DrawerKind.Settings { opened_settings = true }
+                    if drawer is core.DrawerKind.Menu {
+                        if find_live_win_idx(wins, window_id) is .Some(lwi) {
+                            wins[lwi].view.menu_sub = 0u8
+                        }
+                    }
+                }
+            }
+            if opened_settings {
+                refresh_default_browser_state(mut wins, false)
+            }
+        }
+        UiMsg.CloseDrawers => {
+            if find_model_win_idx(model, window_id) is .Some(wi) {
+                model.windows[wi].drawer = core.DrawerKind.None
+            }
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                wins[wi].view.omnibox_dirty = false
+                wins[wi].view.suggestions = []
+                wins[wi].view.suggestion_idx = -1i64
+                wins[wi].view.inline_completion = ""
+                if wins[wi].view.find_open {
+                    wins[wi].view.find_open = false
+                    if find_model_win_idx(model, window_id) is .Some(mwi) {
+                        let _ = WebViewHost.find_clear(model.windows[mwi].active_tab_id)
+                    }
+                }
+            }
+        }
+        UiMsg.ToggleBookmark => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let url = wins[wi].view.active_url.clone()
+                if !core.is_internal_url(url) {
+                    if wins[wi].view.active_is_bookmarked {
+                        effs.push(core.BrowserEffect.PersistBookmarkRemove { url })
+                    } else {
+                        let tab_title: str = ""
+                        for ti in 0..wins[wi].view.tabs.len() {
+                            if wins[wi].view.tabs[ti].id == wins[wi].view.active_tab_id {
+                                tab_title = wins[wi].view.tabs[ti].title.trim().clone()
+                                break
+                            }
+                        }
+                        let title = if !tab_title.is_empty() && tab_title != "Nova aba" {
+                            tab_title
+                        } else if !wins[wi].view.active_host.is_empty() {
+                            wins[wi].view.active_host.clone()
+                        } else {
+                            url.clone()
+                        }
+                        effs.push(core.BrowserEffect.PersistBookmarkAdd { url, title })
+                    }
+                }
+            }
+        }
+        UiMsg.RemoveBookmark { url } => {
+            effs.push(core.BrowserEffect.PersistBookmarkRemove { url })
+        }
+        UiMsg.ClearHistory => {
+            close_menu_drawer_if_open(mut model, window_id)
+            let _ = db.clear_history() catch {
+                e => std.sys.Stdio.eprintln("warn: clear_history failed: ${e}")
+            }
+            history = []
+        }
+        UiMsg.SetSiteShield { level } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let host = wins[wi].view.active_host.clone()
+                if !host.is_empty() {
+                    effs = model.set_site_shield(host, level)
+                }
+            }
+        }
+        UiMsg.UpdateShieldLists => {
+            if !shields_ui.updating {
+                let dir_bytes = std.bytes.of_str("${shields_ui.data_dir}\\shields")
+                let rc = WebViewHost.shields_update_lists(dir_bytes.view_of())
+                if rc == 1u32 {
+                    shields_ui.updating = true
+                    shields_ui.status_msg = "Baixando EasyList + EasyPrivacy..."
+                } else if rc == 2u32 {
+                    shields_ui.updating = true
+                    shields_ui.status_msg = "Atualizacao ja em andamento..."
+                } else {
+                    shields_ui.status_msg = "Falha ao iniciar atualizacao."
+                }
+            }
+        }
+        UiMsg.SetDomainOverride { host, action } => {
+            effs = model.set_domain_override(host, action)
+            if find_model_win_idx(model, window_id) is .Some(mwi) {
+                let active_tid = model.windows[mwi].active_tab_id
+                for j in 0..model.windows[mwi].tabs.len() {
+                    if model.windows[mwi].tabs[j].id == active_tid && model.windows[mwi].tabs[j].webview_alive {
+                        effs.push(core.BrowserEffect.ReloadWebView { tab_id: active_tid })
+                        break
+                    }
+                }
+            }
+        }
+        UiMsg.SetTheme { theme } => {
+            effs = model.set_theme(theme)
+        }
+        UiMsg.SetAppIcon { icon } => {
+            effs = model.set_app_icon(icon)
+        }
+        UiMsg.SetUiIconStyle { style } => {
+            effs = model.set_ui_icon_style(style)
+            for wi in 0..wins.len() {
+                reload_window_ui_icons_only(mut wins[wi], style)
+            }
+        }
+        UiMsg.SetSearchEngine { engine } => {
+            effs = model.set_search_engine(engine)
+        }
+        UiMsg.SetHibernationMinutes { mins } => {
+            effs = model.set_hibernation_minutes(mins)
+        }
+        UiMsg.ToggleDefaultProto { bit } => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let next_mask = wins[wi].view.default_proto_mask ^ bit
+                for k in 0..wins.len() {
+                    wins[k].view.default_proto_mask = next_mask
+                    wins[k].view.default_status_note = ""
+                    wins[k].scene.invalidate()
+                }
+            }
+        }
+        UiMsg.RegisterDefaultBrowser => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let mask = wins[wi].view.default_proto_mask
+                let note: str = if mask == 0u32 {
+                    "Selecione ao menos um protocolo (HTTP ou HTTPS)."
+                } else {
+                    let ok = WebViewHost.default_browser_register(mask) != 0u32
+                    if ok {
+                        "Registrado no Windows! Clique em Apps Padrao para ativar."
+                    } else {
+                        "Falha ao gravar registro no Windows."
+                    }
+                }
+                refresh_default_browser_state(mut wins, false)
+                for k in 0..wins.len() {
+                    wins[k].view.default_status_note = note.clone()
+                    wins[k].scene.invalidate()
+                }
+            }
+        }
+        UiMsg.OpenWindowsDefaultApps => {
+            if find_live_win_idx(wins, window_id) is .Some(wi) {
+                let mask = wins[wi].view.default_proto_mask
+                let reg_ok = (wins[wi].view.default_status_bits & WV_DEF_REG_APP) != 0u32
+                if !reg_ok && mask != 0u32 {
+                    let _ = WebViewHost.default_browser_register(mask)
+                }
+                let _ = WebViewHost.default_browser_open_settings()
+                refresh_default_browser_state(mut wins, false)
+                for k in 0..wins.len() {
+                    wins[k].view.default_status_note = "Configuracoes do Windows abertas - clique em Definir padrao."
+                    wins[k].scene.invalidate()
+                }
+            }
+        }
+        UiMsg.RefreshDefaultBrowserStatus => {
+            refresh_default_browser_state(mut wins, false)
+            for k in 0..wins.len() {
+                wins[k].view.default_status_note = "Status atualizado."
+                wins[k].scene.invalidate()
+            }
+        }
+        UiMsg.UnregisterDefaultBrowser => {
+            let _ = WebViewHost.default_browser_unregister()
+            refresh_default_browser_state(mut wins, false)
+            for k in 0..wins.len() {
+                wins[k].view.default_status_note = "Registro removido do Windows."
+                wins[k].scene.invalidate()
+            }
+        }
+    }
+
+    apply_effects(move effs, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+    mark_all_dirty(mut wins)
+    true
+}
+
+priv fn step_and_poll_live_window(
+    mut lw: LiveWindow,
+    model: core.BrowserModel,
+    wait_ms: u64,
+    mut ev_buf: buf<ui.engine.HostEvent>,
+    text_meas: ui.OutlineText,
+) -> bool needs { ui.WindowHost, WebViewHost } {
+    if lw.pending_focus_omnibox {
+        lw.pending_focus_omnibox = false
+        let _ = WebViewHost.focus_host(lw.sh.host_handle())
+        lw.view.omnibox_field.select_all()
+        let focus_snap = lw.view.clone()
+        ui.dispatch_with(
+            mut lw.scene,
+            mut lw.pending_msgs,
+            UiMsg.FocusOmnibox,
+            { _pm, mut v => draw_window(focus_snap, mut v) },
+            { _pm, move _msg, move cmds =>
+                cmds.focus(omnibox_field_id())
+                move cmds
+            },
+        )
+        lw.omnibox_was_focused = true
+        lw.view.omnibox_focused = true
+        lw.scene.invalidate()
+    } else if lw.pending_blur_omnibox {
+        lw.pending_blur_omnibox = false
+        let blur_snap = lw.view.clone()
+        ui.dispatch_with(
+            mut lw.scene,
+            mut lw.pending_msgs,
+            UiMsg.CancelOmnibox,
+            { _pm, mut v => draw_window(blur_snap, mut v) },
+            { _pm, move _msg, move cmds =>
+                cmds.focus(ui.Id.none())
+                move cmds
+            },
+        )
+        lw.omnibox_was_focused = false
+        lw.view.omnibox_focused = false
+        lw.scene.invalidate()
+    } else if lw.pending_focus_find {
+        lw.pending_focus_find = false
+        let _ = WebViewHost.focus_host(lw.sh.host_handle())
+        let find_snap = lw.view.clone()
+        ui.dispatch_with(
+            mut lw.scene,
+            mut lw.pending_msgs,
+            UiMsg.OpenFindBar,
+            { _pm, mut v => draw_window(find_snap, mut v) },
+            { _pm, move _msg, move cmds =>
+                cmds.focus(find_field_id())
+                move cmds
+            },
+        )
+    }
+
+    if lw.scene.wants_frame() || lw.omnibox_was_focused || lw.view.omnibox_dirty {
+        let omni_w: f32 = match lw.scene.rect_of(omnibox_field_id()) {
+            .Some(r) => omnibox_text_width(r.w)
+            .None => 520.0
+        }
+        lw.view.omnibox_field.layout(lw.sh.host_handle(), omnibox_field_font(), omni_w)
+    }
+
+    let kind = lw.scene.step_host_with(lw.view, mut lw.sh, draw_window)
+    if !(kind is ui.engine.FrameKind.Idle) || lw.sh.has_pending_submit() {
+        let _ = lw.sh.present(mut lw.scene, kind, lw.scene.wants_frame())
+    }
+    sync_webview_bounds_for_window(mut lw, model)
+
+    let view_snap = lw.view.clone()
+    let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
+    let alive = lw.sh.poll_inputs_with(
+        wait_ms,
+        mut into,
+        mut lw.scene,
+        mut lw.pending_msgs,
+        text_meas,
+        { _pm, mut v => draw_window(view_snap, mut v) },
+        { mut pm, move msg, move cmds =>
+            pm.push(move msg)
+            move cmds
+        },
+    )
+
+    let regained = WebViewHost.take_host_regained_focus(lw.sh.host_handle()) != 0u32
+    let now_focused = lw.scene.focused() == omnibox_field_id()
+    let has_ptr_down = for mi in 0..lw.pending_msgs.len() {
+        if lw.pending_msgs[mi] is UiMsg.OmniboxPointerDown { .. } {
+            break true
+        }
+    } else {
+        false
+    }
+    if has_ptr_down {
+        lw.omnibox_down_was_unfocused = !lw.omnibox_was_focused || regained
+    } else if now_focused && (!lw.omnibox_was_focused || regained) {
+        lw.view.omnibox_field.select_all()
+        lw.view.omnibox_dirty = true
+        lw.scene.invalidate()
+    } else if !now_focused && lw.omnibox_was_focused {
+        lw.view.omnibox_dirty = false
+        lw.view.omnibox_ptr_down = false
+        lw.view.omnibox_field.release()
+        lw.omnibox_ptr.dragged = false
+        lw.omnibox_ptr.select_all_on_up = false
+        lw.view.suggestions = []
+        lw.view.suggestion_idx = -1i64
+        lw.view.inline_completion = ""
+        lw.scene.invalidate()
+    }
+    if now_focused != lw.omnibox_was_focused {
+        lw.omnibox_was_focused = now_focused
+        lw.view.omnibox_focused = now_focused
+        lw.scene.invalidate()
+    }
+    alive
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { ui.WindowHost } {
+            provide { WebViewHost } {
+                let smoke = has_flag("--smoke-aeven") || has_flag("--smoke-spike")
+                let data_dir = resolve_data_dir()
+                let cli_args = std.os.args()
+                let launch_urls = core.extract_launch_urls(cli_args.view_of())
+                let data_dir_bytes = std.bytes.of_str(data_dir)
+                if !smoke && !launch_urls.is_empty() {
+                    let first_bytes = std.bytes.of_str(launch_urls[0u64])
+                    if WebViewHost.ipc_try_forward_url(data_dir_bytes.view_of(), first_bytes.view_of()) != 0u32 {
+                        for li in 1u64..launch_urls.len() {
+                            let u_bytes = std.bytes.of_str(launch_urls[li])
+                            let _ = WebViewHost.ipc_try_forward_url(data_dir_bytes.view_of(), u_bytes.view_of())
+                        }
+                        return 0u8
+                    }
+                }
+                let db_path = "${data_dir}\\aeven.db"
+                let db = store.Store.open(db_path) catch {
+                    e => {
+                        std.sys.Stdio.eprintln("ERR: store open failed: ${db_path}")
+                        return 2u8
+                    }
+                }
+                defer db.close()
+                if smoke { std.sys.Stdio.eprintln("DB_OK") }
+
+                let shields_box = shields_rt_init()
+                defer shields_rt_shutdown(shields_box)
+
+                defer WebViewHost.shutdown()
+
+                let model = core.BrowserModel.new()
+                let prefs = db.load_prefs() catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warn: load_prefs failed: ${e}")
+                        store.BrowserPrefs {}
+                    }
+                }
+                model.theme = core.ThemeId.from_str(prefs.theme)
+                model.app_icon = core.AppIconId.from_str(prefs.app_icon)
+                model.ui_icon_style = core.UiIconStyle.from_str(prefs.ui_icon_style)
+                model.search_engine = core.SearchEngine.from_str(prefs.search_engine)
+                model.hibernation = core.HibernationConfig { timeout_ms: prefs.hibernation_minutes * 60_000u64 }
+                model.bookmarks_bar_open = prefs.bookmarks_bar_open
+                model.vertical_tabs = prefs.vertical_tabs
+                model.total_blocked = prefs.total_blocked
+
+                let saved_shields = db.list_site_shields() catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warn: list_site_shields failed: ${e}")
+                        []
+                    }
+                }
+                for i in 0..saved_shields.len() {
+                    let row = saved_shields[i]
+                    let lvl = shields.ShieldLevel.from_str(row.level)
+                    model.site_shields.insert(row.host.clone(), lvl)
+                    shields_rt_set_site(shields_box, row.host, lvl)
+                }
+
+                let saved_domain_rules = db.list_domain_rules() catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warn: list_domain_rules failed: ${e}")
+                        []
+                    }
+                }
+                for i in 0..saved_domain_rules.len() {
+                    let row = saved_domain_rules[i]
+                    model.domain_overrides.insert(row.host.clone(), row.action.clone())
+                }
+                let shields_stats = shields_rt_reload_lists(shields_box, data_dir, saved_domain_rules.view_of())
+                let shields_ui = ShieldsUiState {
+                    stats: shields_stats
+                    updating: false
+                    status_msg: ""
+                    lists_updated_ms: prefs.shields_lists_updated_ms
+                    data_dir: data_dir.clone()
+                }
+
+                let bookmarks = db.list_bookmarks() catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warn: list_bookmarks failed: ${e}")
+                        []
+                    }
+                }
+                let history = db.recent_history(40u64) catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warn: recent_history failed: ${e}")
+                        []
+                    }
+                }
+                let saved_downloads = db.list_downloads(50u64) catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warn: list_downloads failed: ${e}")
+                        []
+                    }
+                }
+                let downloads: Vec<core.DownloadItem> = []
+                for di in 0..saved_downloads.len() {
+                    let row = saved_downloads[di]
+                    let st = core.DownloadState.from_str(row.state)
+                    let fixed_st = if st is core.DownloadState.InProgress {
+                        core.DownloadState.Interrupted
+                    } else {
+                        st
+                    }
+                    downloads.push(core.DownloadItem {
+                        db_id: row.id
+                        native_id: 0u64
+                        url: row.url.clone()
+                        file_name: row.file_name.clone()
+                        file_path: row.file_path.clone()
+                        total_bytes: row.total_bytes
+                        received_bytes: row.received_bytes
+                        state: fixed_st
+                        in_private: false
+                    })
+                }
+                let wins: Vec<LiveWindow> = []
+                let now0 = now_ms_mono()
+
+                // Restore session or open initial New Tab window
+                let session_rows = if smoke {
+                    []
+                } else {
+                    db.load_session() catch {
+                        e => {
+                            std.sys.Stdio.eprintln("warn: load_session failed: ${e}")
+                            []
+                        }
+                    }
+                }
+                if session_rows.is_empty() {
+                    let init_url = if !smoke && !launch_urls.is_empty() { launch_urls[0u64].clone() } else { core.NEWTAB_URL }
+                    let (wid, effs) = model.open_window(core.WindowKind.Normal, init_url, now0)
+                    if find_model_win_idx(model, wid) is .Some(mwi) {
+                        if prefs.vertical_tabs {
+                            model.windows[mwi].sidebar_open = true
+                            model.windows[mwi].sidebar_tab = core.SidebarTab.Tabs
+                        } else {
+                            model.windows[mwi].sidebar_open = prefs.sidebar_open
+                            model.windows[mwi].sidebar_tab = core.SidebarTab.from_str(prefs.sidebar_tab)
+                        }
+                    }
+                    apply_effects(move effs, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                    if !smoke && launch_urls.len() > 1u64 {
+                        for li in 1u64..launch_urls.len() {
+                            let (_, effs_l) = model.new_tab(wid, launch_urls[li].clone(), true, now0)
+                            apply_effects(move effs_l, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                        }
+                    }
+                } else {
+                    let first_url = session_rows[0].url.clone()
+                    let (wid, effs0) = model.open_window(core.WindowKind.Normal, first_url, now0)
+                    if find_model_win_idx(model, wid) is .Some(mwi) {
+                        if prefs.vertical_tabs {
+                            model.windows[mwi].sidebar_open = true
+                            model.windows[mwi].sidebar_tab = core.SidebarTab.Tabs
+                        } else {
+                            model.windows[mwi].sidebar_open = prefs.sidebar_open
+                            model.windows[mwi].sidebar_tab = core.SidebarTab.from_str(prefs.sidebar_tab)
+                        }
+                        restore_tab_session_meta(mut model.windows[mwi], 0u64, session_rows[0])
+                    }
+                    apply_effects(move effs0, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                    let active_restore_id: u64 = if !model.windows.is_empty() { model.windows[0].active_tab_id } else { 0u64 }
+                    for i in 1..session_rows.len() {
+                        let r = session_rows[i]
+                        let (tid, effs_i) = model.new_tab(wid, r.url, r.active, now0)
+                        if r.active { active_restore_id = tid }
+                        if find_model_win_idx(model, wid) is .Some(mwi) {
+                            let last_j = model.windows[mwi].tabs.len() - 1u64
+                            restore_tab_session_meta(mut model.windows[mwi], last_j, r)
+                        }
+                        apply_effects(move effs_i, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                    }
+                    if !smoke && !launch_urls.is_empty() {
+                        for li in 0u64..launch_urls.len() {
+                            let (tid_l, effs_l) = model.new_tab(wid, launch_urls[li].clone(), true, now0)
+                            active_restore_id = tid_l
+                            apply_effects(move effs_l, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                        }
+                    }
+                    if active_restore_id != 0u64 {
+                        let effs_act = model.activate_tab(wid, active_restore_id, now0)
+                        apply_effects(move effs_act, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                    }
+                    if find_model_win_idx(model, wid) is .Some(mwi) {
+                        let restore_effs: Vec<core.BrowserEffect> = []
+                        for ti in 0..model.windows[mwi].tabs.len() {
+                            let t = model.windows[mwi].tabs[ti]
+                            if t.webview_alive && !core.is_internal_url(t.url) {
+                                if t.muted {
+                                    restore_effs.push(core.BrowserEffect.SetTabMuted { tab_id: t.id, muted: true })
+                                }
+                                if t.zoom_pct != 100u32 {
+                                    restore_effs.push(core.BrowserEffect.SetTabZoom { tab_id: t.id, zoom_pct: t.zoom_pct })
+                                }
+                            }
+                        }
+                        if !restore_effs.is_empty() {
+                            apply_effects(move restore_effs, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                        }
+                    }
+                }
+
+                if wins.is_empty() {
+                    std.sys.Stdio.eprintln("ERR: failed to open main window")
+                    return 2u8
+                }
+
+                if !smoke {
+                    let _ = WebViewHost.ipc_start_server(data_dir_bytes.view_of())
+                    refresh_default_browser_state(mut wins, true)
+                }
+
+                // Initialize WebView2 after ui.Window.open initializes COM STA on this UI thread
+                let wv_dir = std.bytes.of_str("${data_dir}\\webview2\\default")
+                let _ = WebViewHost.init_env(wv_dir.view_of())
+
+                let smoke_tab_created = false
+                let smoke_env_ok = false
+                let smoke_ctrl_ok = false
+                let smoke_nav_ok = false
+                let smoke_block_ok = false
+                let start_ns = std.perf.now_ns()
+                let last_hib_check_ms = now0
+                let last_audio_poll_ms = now0
+
+                let ev_buf = std.buf.filled<ui.engine.HostEvent>(
+                    32u64,
+                    ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 },
+                )
+                let txt_buf = Vec.filled<u8>(2048u64, 0u8)
+                let fav_buf = Vec.filled<u8>(16384u64, 0u8)
+                let text_meas = ui.OutlineText {}
+
+                loop {
+                    if wins.is_empty() { break }
+
+                    // 1. Drain WebView2 events
+                    let ev_mutated = false
+                    loop {
+                        let wv_ev = WvEventHeader {}
+                        let got = WebViewHost.poll_event(mut wv_ev, mut txt_buf.items.slice_mut(0u64, 2048u64))
+                        if got == 0u32 { break }
+                        let ev_str = if wv_ev.text_len > 0u32 {
+                            std.text.from_utf8_slice(txt_buf.view_of()[0..wv_ev.text_len.to_u64()]) catch {
+                                std.Malformed { .. } => {
+                                    std.sys.Stdio.eprintln("warn: invalid utf8 in wv event")
+                                    ""
+                                }
+                            }
+                        } else {
+                            ""
+                        }
+
+                        if wv_ev.kind == WV_EV_ENV_READY {
+                            smoke_env_ok = true
+                            if smoke { std.sys.Stdio.eprintln("ENV_OK") }
+                        } else if wv_ev.kind == WV_EV_TAB_READY {
+                            smoke_ctrl_ok = true
+                            if smoke { std.sys.Stdio.eprintln("CTRL_OK") }
+                            for wi in 0..wins.len() { wins[wi].last_active_wv_tab = 0u64 }
+                            for mwi in 0..model.windows.len() {
+                                for ti in 0..model.windows[mwi].tabs.len() {
+                                    let t = model.windows[mwi].tabs[ti]
+                                    if t.id == wv_ev.tab_id {
+                                        if t.muted {
+                                            let _ = WebViewHost.set_muted(t.id, 1u32)
+                                        }
+                                        if t.zoom_pct != 100u32 {
+                                            let _ = WebViewHost.set_zoom(t.id, t.zoom_pct)
+                                        }
+                                        break
+                                    }
+                                }
+                            }
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_NAV_START {
+                            model.on_source_changed(wv_ev.tab_id, ev_str)
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_NAV_DONE {
+                            smoke_nav_ok = true
+                            if smoke { std.sys.Stdio.eprintln("NAV_OK") }
+                            let effs = model.on_nav_completed(wv_ev.tab_id, ev_str, wv_ev.a != 0i64, now_ms_unix())
+                            apply_effects(move effs, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_SOURCE_CHANGED {
+                            model.on_source_changed(wv_ev.tab_id, ev_str)
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_TITLE_CHANGED {
+                            model.on_title_changed(wv_ev.tab_id, ev_str)
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_HISTORY_CHANGED {
+                            model.on_history_changed(wv_ev.tab_id, wv_ev.a != 0i64, wv_ev.b != 0u64)
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_AUDIO_CHANGED {
+                            model.on_audio_changed(wv_ev.tab_id, wv_ev.a != 0i64)
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_BLOCKED {
+                            smoke_block_ok = true
+                            if smoke { std.sys.Stdio.eprintln("BLOCK_OK") }
+                            let bhost = shields.extract_host(ev_str)
+                            model.on_resource_blocked(wv_ev.tab_id, if bhost.is_empty() { ev_str } else { bhost })
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_NEW_WINDOW {
+                            if find_win_for_tab(model, wv_ev.tab_id) is .Some(wid) {
+                                let (_, effs) = model.new_tab(wid, ev_str, true, now_ms_mono())
+                                apply_effects(move effs, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                                ev_mutated = true
+                            }
+                        } else if wv_ev.kind == WV_EV_ACCELERATOR {
+                            if find_win_for_tab(model, wv_ev.tab_id) is .Some(wid) {
+                                let msg_opt: Option<UiMsg> = match wv_ev.a {
+                                    1i64 => .Some(UiMsg.NewTab)
+                                    2i64 => .Some(UiMsg.CloseTab { tab_id: wv_ev.tab_id })
+                                    3i64 => .Some(UiMsg.FocusOmnibox)
+                                    4i64 => .Some(UiMsg.ReloadOrStop)
+                                    5i64 => .Some(UiMsg.NewPrivateWindow)
+                                    6i64 => .Some(UiMsg.ToggleSidebar)
+                                    7i64 => .Some(UiMsg.ToggleBookmark)
+                                    8i64 => .Some(UiMsg.CycleTab { delta: 1 })
+                                    9i64 => .Some(UiMsg.CycleTab { delta: -1 })
+                                    10i64 => .Some(UiMsg.GoBack)
+                                    11i64 => .Some(UiMsg.GoForward)
+                                    12i64 => .Some(UiMsg.OpenDevTools)
+                                    13i64 => .Some(UiMsg.ReopenClosedTab)
+                                    14i64 => .Some(UiMsg.OpenFindBar)
+                                    15i64 => .Some(UiMsg.ZoomIn)
+                                    16i64 => .Some(UiMsg.ZoomOut)
+                                    17i64 => .Some(UiMsg.ZoomReset)
+                                    18i64 => .Some(UiMsg.ToggleMuteTab { tab_id: wv_ev.tab_id })
+                                    19i64 => .Some(UiMsg.ToggleBookmarksBar)
+                                    20i64 => .Some(UiMsg.ToggleDrawer { drawer: core.DrawerKind.Downloads })
+                                    21i64 => .Some(UiMsg.NewWindow)
+                                    22i64 => .Some(UiMsg.PrintPage)
+                                    23i64 => .Some(UiMsg.HandleEscape) // WV_ACCEL_ESCAPE
+                                    _ => .None
+                                }
+                                if msg_opt is .Some(m) {
+                                    let _ = handle_ui_msg(wid, move m, mut model, mut wins, mut db, shields_box, mut shields_ui, mut bookmarks, mut history, mut downloads)
+                                    ev_mutated = true
+                                }
+                            }
+                        } else if wv_ev.kind == WV_EV_MUTED_CHANGED {
+                            model.on_muted_changed(wv_ev.tab_id, wv_ev.a != 0i64)
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_ZOOM_CHANGED {
+                            let z = if wv_ev.a > 0i64 { wv_ev.a.to_u32() } else { 100u32 }
+                            model.on_zoom_changed(wv_ev.tab_id, z)
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_DOWNLOAD_STARTED {
+                            let dl_url: str = ""
+                            let dl_path: str = ""
+                            let split_idx = ev_str.find("\n") catch { std.NotFound { .. } => ev_str.len() }
+                            if split_idx < ev_str.len() {
+                                dl_url = ev_str[0u64..split_idx].clone()
+                                dl_path = ev_str[(split_idx + 1u64)..ev_str.len()].clone()
+                            } else {
+                                dl_url = ev_str.clone()
+                            }
+                            let fname = core.file_name_from_path(dl_path)
+                            let is_priv = false
+                            if find_win_for_tab(model, wv_ev.tab_id) is .Some(wid) {
+                                if find_model_win_idx(model, wid) is .Some(mwi) {
+                                    is_priv = model.windows[mwi].kind is core.WindowKind.Private
+                                    model.windows[mwi].drawer = core.DrawerKind.Downloads
+                                }
+                            }
+                            let db_id: i64 = if !is_priv {
+                                db.insert_download(
+                                    dl_url,
+                                    fname,
+                                    dl_path,
+                                    wv_ev.a,
+                                    "in_progress",
+                                    now_ms_unix(),
+                                ) catch {
+                                    e => {
+                                        std.sys.Stdio.eprintln("warn: insert_download failed: ${e}")
+                                        0i64
+                                    }
+                                }
+                            } else {
+                                0i64
+                            }
+                            let item = core.DownloadItem {
+                                db_id
+                                native_id: wv_ev.b
+                                url: dl_url
+                                file_name: fname
+                                file_path: dl_path
+                                total_bytes: wv_ev.a
+                                received_bytes: 0i64
+                                state: core.DownloadState.InProgress
+                                in_private: is_priv
+                            }
+                            let next_dls: Vec<core.DownloadItem> = Vec.with_capacity(downloads.len() + 1u64)
+                            next_dls.push(move item)
+                            for di in 0..downloads.len() {
+                                next_dls.push(downloads[di].clone())
+                            }
+                            downloads = move next_dls
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_DOWNLOAD_PROGRESS {
+                            let nid = wv_ev.tab_id
+                            for di in 0..downloads.len() {
+                                if downloads[di].native_id == nid {
+                                    downloads[di].received_bytes = wv_ev.a
+                                    if wv_ev.b > 0u64 {
+                                        downloads[di].total_bytes = wv_ev.b.to_i64()
+                                    }
+                                    if downloads[di].db_id > 0i64 {
+                                        let _ = db.update_download_progress(
+                                            downloads[di].db_id,
+                                            downloads[di].received_bytes,
+                                            downloads[di].total_bytes,
+                                            downloads[di].state.to_str(),
+                                        ) catch {
+                                            e => std.sys.Stdio.eprintln("warn: update_download_progress failed: ${e}")
+                                        }
+                                    }
+                                    ev_mutated = true
+                                    break
+                                }
+                            }
+                        } else if wv_ev.kind == WV_EV_DOWNLOAD_STATE {
+                            let nid = wv_ev.tab_id
+                            let next_st = match wv_ev.a {
+                                0i64 => core.DownloadState.InProgress
+                                2i64 => core.DownloadState.Completed
+                                3i64 => core.DownloadState.Canceled
+                                _ => core.DownloadState.Interrupted
+                            }
+                            for di in 0..downloads.len() {
+                                if downloads[di].native_id == nid {
+                                    downloads[di].state = next_st
+                                    if wv_ev.b > 0u64 {
+                                        downloads[di].received_bytes = wv_ev.b.to_i64()
+                                    }
+                                    if downloads[di].db_id > 0i64 {
+                                        let _ = db.update_download_progress(
+                                            downloads[di].db_id,
+                                            downloads[di].received_bytes,
+                                            downloads[di].total_bytes,
+                                            next_st.to_str(),
+                                        ) catch {
+                                            e => std.sys.Stdio.eprintln("warn: update_download_progress failed: ${e}")
+                                        }
+                                    }
+                                    ev_mutated = true
+                                    break
+                                }
+                            }
+                        } else if wv_ev.kind == WV_EV_FAVICON_CHANGED {
+                            if find_win_for_tab(model, wv_ev.tab_id) is .Some(wid) {
+                                if find_live_win_idx(wins, wid) is .Some(wi) {
+                                    if wv_ev.a != 0i64 {
+                                        let sz = WebViewHost.copy_tab_favicon_rgba(
+                                            wv_ev.tab_id,
+                                            mut fav_buf.items.slice_mut(0u64, 16384u64),
+                                        )
+                                        if sz > 0u32 && sz <= 64u32 {
+                                            let nbytes = (sz * sz * 4u32).to_u64()
+                                            let prev = wins[wi].tab_favicons.lookup(wv_ev.tab_id) ?? ui.ImageId.none()
+                                            let img = wins[wi].sh.replace_image(prev, fav_buf.view_of()[0u64..nbytes], sz.to_u64(), sz.to_u64())
+                                            if !img.is_none() {
+                                                wins[wi].tab_favicons.insert(wv_ev.tab_id, img)
+                                            }
+                                            wins[wi].view_dirty = true
+                                            wins[wi].scene.invalidate()
+                                        }
+                                    } else {
+                                        if wins[wi].tab_favicons.remove(wv_ev.tab_id) is .Some(old_id) {
+                                            wins[wi].sh.release_image(old_id)
+                                            wins[wi].view_dirty = true
+                                            wins[wi].scene.invalidate()
+                                        }
+                                    }
+                                }
+                            }
+                        } else if wv_ev.kind == WV_EV_OPEN_EXTERNAL_URL {
+                            if !model.windows.is_empty() {
+                                let target_wid = model.windows[0u64].id
+                                for mwi in 0u64..model.windows.len() {
+                                    if model.windows[mwi].kind is core.WindowKind.Normal {
+                                        target_wid = model.windows[mwi].id
+                                        break
+                                    }
+                                }
+                                if !ev_str.is_empty() {
+                                    let (_, effs_ext) = model.new_tab(target_wid, ev_str, true, now_ms_mono())
+                                    apply_effects(move effs_ext, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                                }
+                                if find_live_win_idx(wins, target_wid) is .Some(wi) {
+                                    wins[wi].view.omnibox_dirty = false
+                                    wins[wi].view.suggestions = []
+                                    wins[wi].view.suggestion_idx = -1i64
+                                    wins[wi].view.inline_completion = ""
+                                    let _ = WebViewHost.bring_host_to_front(wins[wi].sh.host_handle())
+                                    wins[wi].view_dirty = true
+                                    wins[wi].scene.invalidate()
+                                }
+                                ev_mutated = true
+                            }
+                        } else if wv_ev.kind == WV_EV_SHIELDS_LISTS_UPDATED {
+                            shields_ui.updating = false
+                            shields_ui.status_msg = ev_str.clone()
+                            if wv_ev.a != 0i64 {
+                                let ov_rows: Vec<store.DomainRuleRow> = []
+                                let ov_keys = model.domain_overrides.keys_view()
+                                for ki in 0..ov_keys.len {
+                                    let k = ov_keys[ki]
+                                    if model.domain_overrides.lookup(k) is .Some(act) {
+                                        ov_rows.push(store.DomainRuleRow { host: k.clone(), action: act })
+                                    }
+                                }
+                                shields_ui.stats = shields_rt_reload_lists(shields_box, shields_ui.data_dir, ov_rows.view_of())
+                                shields_ui.lists_updated_ms = now_ms_unix()
+                                let pref_effs: Vec<core.BrowserEffect> = [core.BrowserEffect.PersistPrefs]
+                                apply_effects(move pref_effs, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                            }
+                            ev_mutated = true
+                        } else if wv_ev.kind == WV_EV_ERROR {
+                            std.sys.Stdio.eprintln("WV_ERR: ${ev_str} hr=${wv_ev.a}")
+                        }
+                    }
+                    if ev_mutated {
+                        mark_all_dirty(mut wins)
+                    }
+
+                    // 2. Periodic Smart Tab Hibernation check (every 15s) + Audio state poll (every 500ms)
+                    let now_ms = now_ms_mono()
+                    if now_ms >= last_hib_check_ms + 15_000u64 {
+                        last_hib_check_ms = now_ms
+                        let hib_effs = model.tick_hibernation(now_ms)
+                        if !hib_effs.is_empty() {
+                            apply_effects(move hib_effs, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                        }
+                    }
+                    if now_ms >= last_audio_poll_ms + 500u64 {
+                        last_audio_poll_ms = now_ms
+                        let _ = WebViewHost.poll_audio_states()
+                    }
+
+                    // 3. Smoke trigger (end-to-end test with real ShieldsEngine + SQLite)
+                    if smoke && !smoke_tab_created && !wins.is_empty() {
+                        smoke_tab_created = true
+                        let wid = wins[0].window_id
+                        let effs_nav = model.submit_omnibox(wid, "https://example.com", now_ms)
+                        apply_effects(move effs_nav, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                        let tid = model.windows[0].active_tab_id
+                        let html = std.bytes.of_str("<!doctype html><html><body style='background:#141518;color:#f2f4f8;font-family:sans-serif'><h1>Aeven v0.1 Smoke</h1><script src='https://ads.doubleclick.net/test.js'></script></body></html>")
+                        let _ = WebViewHost.navigate_html(tid, html.view_of())
+                    }
+
+                    // 4. Sync (only when dirty), step, present, and poll each open window
+                    let any_active_work = smoke || shields_ui.updating
+                    if !any_active_work {
+                        for di in 0..downloads.len() {
+                            if downloads[di].state is core.DownloadState.InProgress {
+                                any_active_work = true
+                                break
+                            }
+                        }
+                    }
+                    if !any_active_work {
+                        for wi in 0..wins.len() {
+                            let tip_pending = wins[wi].tip_hover_id != ui.Id.none() && wins[wi].tip_hover_id != wins[wi].tip_visible_id
+                            if wins[wi].view_dirty || wins[wi].view.active_loading || wins[wi].scene.wants_frame() || tip_pending {
+                                any_active_work = true
+                                break
+                            }
+                        }
+                    }
+                    let wait_ms: u64 = if wins.len() > 1u64 {
+                        if any_active_work { 8u64 } else { 32u64 }
+                    } else if any_active_work {
+                        16u64
+                    } else {
+                        50u64
+                    }
+                    let closed_wins: Vec<u64> = []
+                    let queued_actions: Vec<(u64, UiMsg)> = []
+
+                    for wi in 0..wins.len() {
+                        let cur_dpi = WebViewHost.get_host_dpi(wins[wi].sh.host_handle())
+                        if cur_dpi != 0u32 && cur_dpi != wins[wi].dpi {
+                            reload_window_textures(mut wins[wi], cur_dpi, model.ui_icon_style)
+                        }
+                        if wins[wi].view_dirty {
+                            wins[wi].view_dirty = false
+                            sync_view_from_model(mut wins[wi], model, bookmarks.view_of(), history.view_of(), downloads.view_of(), shields_ui)
+                        }
+                        sync_titlebar_hit_rects(mut wins[wi])
+
+                        let alive = step_and_poll_live_window(mut wins[wi], model, wait_ms, mut ev_buf, text_meas)
+                        let tip_now = now_ms_mono()
+                        if !alive || !wins[wi].pending_msgs.is_empty() {
+                            hide_window_tooltip(mut wins[wi], tip_now)
+                        } else {
+                            update_window_tooltip(mut wins[wi], tip_now)
+                        }
+                        if !alive {
+                            closed_wins.push(wins[wi].window_id)
+                        }
+                        let wid_cur = wins[wi].window_id
+                        for mi in 0..wins[wi].pending_msgs.len() {
+                            queued_actions.push((wid_cur, wins[wi].pending_msgs[mi].clone()))
+                        }
+                        wins[wi].pending_msgs.clear()
+                    }
+
+                    for ai in 0..queued_actions.len() {
+                        let (wid, m) = queued_actions[ai].clone()
+                        if !handle_ui_msg(wid, move m, mut model, mut wins, mut db, shields_box, mut shields_ui, mut bookmarks, mut history, mut downloads) {
+                            let rows = collect_session_rows(model)
+                            let _ = db.save_session(rows.view_of()) catch {
+                                e => std.sys.Stdio.eprintln("warn: save_session failed: ${e}")
+                            }
+                            persist_prefs_now(model, shields_ui, mut db)
+                            return 0u8
+                        }
+                    }
+
+                    for ci in 0..closed_wins.len() {
+                        let wid = closed_wins[ci]
+                        let rows = collect_session_rows(model)
+                        let _ = db.save_session(rows.view_of()) catch {
+                            e => std.sys.Stdio.eprintln("warn: save_session failed: ${e}")
+                        }
+                        persist_prefs_now(model, shields_ui, mut db)
+                        let effs_cls = model.close_window(wid)
+                        apply_effects(move effs_cls, mut model, mut wins, mut db, shields_box, shields_ui, mut bookmarks, mut history)
+                    }
+
+                    if smoke {
+                        if smoke_env_ok && smoke_ctrl_ok && smoke_nav_ok && smoke_block_ok {
+                            let rows = collect_session_rows(model)
+                            let _ = db.save_session(rows.view_of()) catch {
+                                e => std.sys.Stdio.eprintln("warn: save_session failed: ${e}")
+                            }
+                            persist_prefs_now(model, shields_ui, mut db)
+                            std.sys.Stdio.eprintln("AEVEN_SMOKE_PASS")
+                            return 0u8
+                        }
+                        if std.perf.now_ns() - start_ns > 15_000_000_000u64 {
+                            std.sys.Stdio.eprintln("AEVEN_SMOKE_TIMEOUT env=${smoke_env_ok} ctrl=${smoke_ctrl_ok} nav=${smoke_nav_ok} block=${smoke_block_ok}")
+                            return 1u8
+                        }
+                    }
+                }
+
+                let final_rows = collect_session_rows(model)
+                let _ = db.save_session(final_rows.view_of()) catch {
+                    e => std.sys.Stdio.eprintln("warn: save_session failed: ${e}")
+                }
+                persist_prefs_now(model, shields_ui, mut db)
+                0u8
+            }
+        }
+    }
+}

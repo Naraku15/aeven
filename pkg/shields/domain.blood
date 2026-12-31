@@ -1,0 +1,225 @@
+namespace shields
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_ascii_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn trim_trailing_dots(s: str) -> str {
+    let end = s.len()
+    while end > 0u64 && s.byte(end - 1u64) == 46u8 {
+        end -= 1u64
+    }
+    if end == 0u64 {
+        return ""
+    }
+    if !s.is_char_boundary(end) {
+        return ""
+    }
+    s[0u64..end].clone()
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0u64..s.len() {
+        if !is_ascii_digit(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_ipv4(host: str) -> bool {
+    if host.is_empty() {
+        return false
+    }
+    let dots: u64 = 0u64
+    let seg_len: u64 = 0u64
+    for i in 0u64..host.len() {
+        let b = host.byte(i)
+        if b == 46u8 {
+            if seg_len == 0u64 {
+                return false
+            }
+            dots += 1u64
+            seg_len = 0u64
+        } else if is_ascii_digit(b) {
+            seg_len += 1u64
+        } else {
+            return false
+        }
+    }
+    dots == 3u64 && seg_len > 0u64
+}
+
+priv fn is_compound_tld(last2: str) -> bool {
+    last2 == "com.br"
+        || last2 == "org.br"
+        || last2 == "net.br"
+        || last2 == "gov.br"
+        || last2 == "edu.br"
+        || last2 == "co.uk"
+        || last2 == "org.uk"
+        || last2 == "ac.uk"
+        || last2 == "gov.uk"
+        || last2 == "com.au"
+        || last2 == "net.au"
+        || last2 == "org.au"
+        || last2 == "co.jp"
+        || last2 == "co.kr"
+        || last2 == "com.mx"
+        || last2 == "com.ar"
+}
+
+/// Extracts the normalized lowercase host from a URL without scheme, userinfo,
+/// port, path, query, fragment, or trailing dots. Returns "" on empty/malformed URLs.
+pub fn extract_host(url: str) -> str {
+    let trimmed = url.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+
+    let start: u64 = 0u64
+    let len = trimmed.len()
+
+    // Handle protocol-relative URLs like "//cdn.example.com/a.js"
+    if len >= 2u64 && trimmed.byte(0u64) == 47u8 && trimmed.byte(1u64) == 47u8 {
+        start = 2u64
+    } else {
+        // Check for "://" scheme separator
+        let scheme_pos = trimmed.find("://") catch { NotFound => len }
+        if scheme_pos < len {
+            // Validate scheme before "://" has no slash/query/hash/space
+            for i in 0u64..scheme_pos {
+                let b = trimmed.byte(i)
+                if b == 47u8 || b == 63u8 || b == 35u8 || is_ascii_space(b) {
+                    return ""
+                }
+            }
+            start = scheme_pos + 3u64
+        } else {
+            // No "://": reject opaque schemes like "about:blank", "data:...", "javascript:..."
+            // while still allowing "example.com:8080/path" or "user:pass@host"
+            let first_colon = trimmed.find(":") catch { NotFound => len }
+            let first_slash = trimmed.find("/") catch { NotFound => len }
+            let first_at = trimmed.find("@") catch { NotFound => len }
+            if first_colon < len && first_colon < first_slash && first_colon < first_at {
+                // If not followed by digits (port), it is an opaque scheme
+                let port_end = if first_slash < len { first_slash } else { len }
+                if first_colon + 1u64 >= port_end {
+                    return ""
+                }
+                let after_colon = trimmed[first_colon + 1u64..port_end]
+                if !is_all_digits(after_colon) {
+                    return ""
+                }
+            }
+        }
+    }
+
+    if start >= len || !trimmed.is_char_boundary(start) {
+        return ""
+    }
+
+    // Authority ends at first '/', '?', '#' or whitespace
+    let end = start
+    while end < len {
+        let b = trimmed.byte(end)
+        if b == 47u8 || b == 63u8 || b == 35u8 || is_ascii_space(b) {
+            break
+        }
+        end += 1u64
+    }
+
+    if end <= start || !trimmed.is_char_boundary(end) {
+        return ""
+    }
+
+    let authority = trimmed[start..end]
+
+    // Strip userinfo (everything up to the last '@')
+    let host_start: u64 = 0u64
+    for i in 0u64..authority.len() {
+        if authority.byte(i) == 64u8 {
+            host_start = i + 1u64
+        }
+    }
+    if host_start >= authority.len() || !authority.is_char_boundary(host_start) {
+        return ""
+    }
+    let hostport = authority[host_start..authority.len()]
+    if hostport.is_empty() {
+        return ""
+    }
+
+    // Handle bracketed IPv6 literal like "[::1]:8080"
+    if hostport.byte(0u64) == 91u8 {
+        let close = hostport.find("]") catch { NotFound => hostport.len() }
+        if close >= hostport.len() || close <= 1u64 || !hostport.is_char_boundary(close) {
+            return ""
+        }
+        return std.text.ascii_lower_str(hostport[1u64..close].clone())
+    }
+
+    // Strip port (first ':')
+    let colon = hostport.find(":") catch { NotFound => hostport.len() }
+    if colon == 0u64 || !hostport.is_char_boundary(colon) {
+        return ""
+    }
+    let raw_host = hostport[0u64..colon].clone()
+
+    // Reject obvious invalid characters in host
+    for i in 0u64..raw_host.len() {
+        let b = raw_host.byte(i)
+        if b <= 32u8 || b == 91u8 || b == 93u8 || b == 92u8 {
+            return ""
+        }
+    }
+
+    let lowered = std.text.ascii_lower_str(raw_host)
+    let cleaned = trim_trailing_dots(lowered)
+    if cleaned.is_empty() || cleaned.byte(0u64) == 46u8 {
+        return ""
+    }
+    cleaned
+}
+
+/// Returns the registrable domain (eTLD+1) for a host.
+/// IPv4, IPv6, and single-label hosts like "localhost" are returned as-is.
+pub fn registrable_domain(host: str) -> str {
+    let norm = trim_trailing_dots(std.text.ascii_lower_str(host.trim()))
+    if norm.is_empty() {
+        return ""
+    }
+    if norm.contains(":") || is_ipv4(norm) {
+        return norm
+    }
+    let labels = norm.split(".")
+    let n = labels.len()
+    if n <= 1u64 {
+        return norm
+    }
+    if n == 2u64 {
+        return norm
+    }
+    let last2 = "${labels[n - 2u64]}.${labels[n - 1u64]}"
+    if is_compound_tld(last2) {
+        return "${labels[n - 3u64]}.${last2}"
+    }
+    last2
+}
+
+/// Returns true when both hosts are non-empty and belong to different registrable domains.
+pub fn is_third_party(req_host: str, doc_host: str) -> bool {
+    let req_dom = registrable_domain(req_host)
+    let doc_dom = registrable_domain(doc_host)
+    if req_dom.is_empty() || doc_dom.is_empty() {
+        return false
+    }
+    req_dom != doc_dom
+}

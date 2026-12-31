@@ -1,0 +1,510 @@
+namespace core
+
+pub const NEWTAB_URL: str = "aeven://newtab"
+
+pub fn is_internal_url(url: str) -> bool {
+    url.starts_with("aeven://")
+}
+
+@derive(Eq, Show, Copy)
+pub enum SearchEngine {
+    Google
+    Brave
+    DuckDuckGo
+    Bing
+}
+
+pub fn SearchEngine.to_str(engine: SearchEngine) -> str {
+    match engine {
+        SearchEngine.Google => "google"
+        SearchEngine.Brave => "brave"
+        SearchEngine.DuckDuckGo => "duckduckgo"
+        SearchEngine.Bing => "bing"
+    }
+}
+
+pub fn SearchEngine.from_str(s: str) -> SearchEngine {
+    if s == "brave" { SearchEngine.Brave }
+    else if s == "duckduckgo" { SearchEngine.DuckDuckGo }
+    else if s == "bing" { SearchEngine.Bing }
+    else { SearchEngine.Google }
+}
+
+pub fn SearchEngine.display_name(engine: SearchEngine) -> str {
+    match engine {
+        SearchEngine.Google => "Google"
+        SearchEngine.Brave => "Brave Search"
+        SearchEngine.DuckDuckGo => "DuckDuckGo"
+        SearchEngine.Bing => "Bing"
+    }
+}
+
+@derive(Eq, Show)
+pub enum OmniboxResolution {
+    Internal { url: str }
+    Navigate { url: str }
+    Search { engine: SearchEngine, query: str, url: str }
+}
+
+priv fn is_unreserved_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) ||
+    (b >= 97u8 && b <= 122u8) ||
+    (b >= 48u8 && b <= 57u8) ||
+    b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8
+}
+
+priv fn hex_upper_digit(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 55u8 + n }
+}
+
+pub fn percent_encode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() * 2u64)
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if is_unreserved_byte(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex_upper_digit(b / 16u8))
+            out.push_byte(hex_upper_digit(b % 16u8))
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn search_url(engine: SearchEngine, query: str) -> str {
+    let q = percent_encode(query)
+    match engine {
+        SearchEngine.Google => "https://www.google.com/search?q=$q"
+        SearchEngine.Brave => "https://search.brave.com/search?q=$q"
+        SearchEngine.DuckDuckGo => "https://duckduckgo.com/?q=$q"
+        SearchEngine.Bing => "https://www.bing.com/search?q=$q"
+    }
+}
+
+priv fn extract_authority_host(raw: str) -> str {
+    let end = raw.len()
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+    }
+    let auth = raw[0u64..end]
+    let host_end = auth.len()
+    for i in 0u64..auth.len() {
+        if auth.byte(i) == 58u8 {
+            host_end = i
+            break
+        }
+    }
+    auth[0u64..host_end].clone()
+}
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_ipv4_host(host: str) -> bool {
+    if host.is_empty() { return false }
+    let parts = host.split(".")
+    if parts.len() != 4u64 { return false }
+    for i in 0u64..4u64 {
+        let p = parts[i]
+        if p.is_empty() || p.len() > 3u64 { return false }
+        let val: u32 = 0u32
+        for j in 0u64..p.len() {
+            let b = p.byte(j)
+            if !is_ascii_digit(b) { return false }
+            val = val * 10u32 + (b - 48u8).to_u32()
+        }
+        if val > 255u32 { return false }
+    }
+    true
+}
+
+priv fn looks_like_domain(host: str) -> bool {
+    if host.is_empty() { return false }
+    let last_dot: u64 = 0u64
+    let found_dot = false
+    for i in 0u64..host.len() {
+        if host.byte(i) == 46u8 {
+            last_dot = i
+            found_dot = true
+        }
+    }
+    if !found_dot || last_dot == 0u64 { return false }
+    let tld_start = last_dot + 1u64
+    if host.len() - tld_start < 2u64 { return false }
+    for i in tld_start..host.len() {
+        if !is_ascii_alpha(host.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn resolve_omnibox(input: str, default_engine: SearchEngine) -> OmniboxResolution {
+    let trimmed = input.trim()
+    if trimmed.is_empty() {
+        return OmniboxResolution.Internal { url: NEWTAB_URL }
+    }
+
+    if trimmed.starts_with("!g ") {
+        let q = trimmed[3u64..trimmed.len()].trim()
+        if !q.is_empty() {
+            return OmniboxResolution.Search {
+                engine: SearchEngine.Google,
+                query: q.clone(),
+                url: search_url(SearchEngine.Google, q),
+            }
+        }
+    }
+    if trimmed.starts_with("!yt ") {
+        let q = trimmed[4u64..trimmed.len()].trim()
+        if !q.is_empty() {
+            let enc = percent_encode(q)
+            return OmniboxResolution.Navigate {
+                url: "https://www.youtube.com/results?search_query=$enc",
+            }
+        }
+    }
+    if trimmed.starts_with("!gh ") {
+        let q = trimmed[4u64..trimmed.len()].trim()
+        if !q.is_empty() {
+            let enc = percent_encode(q)
+            return OmniboxResolution.Navigate {
+                url: "https://github.com/search?q=$enc",
+            }
+        }
+    }
+    if trimmed.starts_with("!b ") {
+        let q = trimmed[3u64..trimmed.len()].trim()
+        if !q.is_empty() {
+            return OmniboxResolution.Search {
+                engine: SearchEngine.Brave,
+                query: q.clone(),
+                url: search_url(SearchEngine.Brave, q),
+            }
+        }
+    }
+    if trimmed.starts_with("!ddg ") {
+        let q = trimmed[5u64..trimmed.len()].trim()
+        if !q.is_empty() {
+            return OmniboxResolution.Search {
+                engine: SearchEngine.DuckDuckGo,
+                query: q.clone(),
+                url: search_url(SearchEngine.DuckDuckGo, q),
+            }
+        }
+    }
+
+    if is_internal_url(trimmed) {
+        return OmniboxResolution.Internal { url: trimmed }
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") || trimmed.starts_with("file://") {
+        return OmniboxResolution.Navigate { url: trimmed }
+    }
+
+    if !trimmed.contains(" ") {
+        let host = extract_authority_host(trimmed)
+        if host == "localhost" || is_ipv4_host(host) {
+            return OmniboxResolution.Navigate { url: "http://$trimmed" }
+        }
+        if looks_like_domain(host) {
+            return OmniboxResolution.Navigate { url: "https://$trimmed" }
+        }
+    }
+
+    OmniboxResolution.Search {
+        engine: default_engine,
+        query: trimmed.clone(),
+        url: search_url(default_engine, trimmed),
+    }
+}
+
+@derive(Eq, Show, Copy)
+pub enum SuggestionKind {
+    Bookmark
+    History
+    Search
+}
+
+pub struct SuggestionInput {
+    pub title: str
+    pub url: str
+    pub visit_count: i64
+    pub is_bookmark: bool
+}
+
+pub struct Suggestion {
+    pub title: str
+    pub url: str
+    pub kind: SuggestionKind
+    pub score: u32
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn strip_url_scheme_www(url_lower: str) -> str {
+    let s = url_lower.clone()
+    if s.starts_with("https://") {
+        s = s[8u64..s.len()].clone()
+    } else if s.starts_with("http://") {
+        s = s[7u64..s.len()].clone()
+    }
+    if s.starts_with("www.") {
+        s = s[4u64..s.len()].clone()
+    }
+    s
+}
+
+pub fn rank_suggestions(query: str, items: [SuggestionInput], limit: u64) -> Vec<Suggestion> {
+    if limit == 0u64 { return [] }
+    let q = ascii_lower(query.trim())
+    let scored: Vec<Suggestion> = []
+
+    for i in 0u64..items.len() {
+        let item = items[i]
+        let url_l = ascii_lower(item.url)
+        let url_clean = strip_url_scheme_www(url_l)
+        let title_l = ascii_lower(item.title)
+
+        let score: u32 = 0u32
+        let matched = false
+
+        if q.is_empty() {
+            matched = true
+            score = 10u32
+        } else {
+            if url_clean.starts_with(q) || url_l.starts_with(q) {
+                score += 300u32
+                matched = true
+            } else if url_clean.contains(q) || url_l.contains(q) {
+                score += 140u32
+                matched = true
+            }
+
+            if title_l.starts_with(q) {
+                score += 240u32
+                matched = true
+            } else if title_l.contains(q) {
+                score += 100u32
+                matched = true
+            }
+        }
+
+        if matched {
+            if item.is_bookmark {
+                score += 80u32
+            }
+            if item.visit_count > 0i64 {
+                let bonus = if item.visit_count > 100i64 { 100u32 } else { item.visit_count.to_u32() }
+                score += bonus
+            }
+            let kind = if item.is_bookmark { SuggestionKind.Bookmark } else { SuggestionKind.History }
+            scored.push(Suggestion {
+                title: item.title.clone(),
+                url: item.url.clone(),
+                kind: kind,
+                score: score,
+            })
+        }
+    }
+
+    scored.sort_by { a, b =>
+        if a.score > b.score { Ordering.Less }
+        else if a.score < b.score { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+
+    if scored.len() > limit {
+        scored.slice(0u64, limit)
+    } else {
+        scored
+    }
+}
+
+priv fn has_scheme_ci(s: str, prefix_lower: str) -> bool {
+    if s.len() < prefix_lower.len() { return false }
+    for i in 0u64..prefix_lower.len() {
+        let b = s.byte(i)
+        let lo = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        if lo != prefix_lower.byte(i) { return false }
+    }
+    true
+}
+
+priv fn is_windows_abs_path(s: str) -> bool {
+    if s.len() >= 2u64 && s.byte(0u64) == 92u8 && s.byte(1u64) == 92u8 {
+        return true
+    }
+    if s.len() >= 3u64 && is_ascii_alpha(s.byte(0u64)) && s.byte(1u64) == 58u8 {
+        let sep = s.byte(2u64)
+        return sep == 92u8 || sep == 47u8
+    }
+    false
+}
+
+priv fn windows_path_to_file_url(path: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(path.len() + 16u64)
+    let is_unc = path.len() >= 2u64 && path.byte(0u64) == 92u8 && path.byte(1u64) == 92u8
+    if is_unc {
+        out.push_str("file:")
+    } else {
+        out.push_str("file:///")
+    }
+    for i in 0u64..path.len() {
+        let b = path.byte(i)
+        if b == 92u8 {
+            out.push_byte(47u8)
+        } else if b == 32u8 {
+            out.push_str("%20")
+        } else if b == 35u8 {
+            out.push_str("%23")
+        } else if b == 63u8 {
+            out.push_str("%3F")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => path.clone() }
+}
+
+priv fn lowercase_scheme_prefix(s: str, scheme_len: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..scheme_len {
+        let b = s.byte(i)
+        let lo = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        out.push_byte(lo)
+    }
+    out.push_str(s[scheme_len..s.len()])
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn normalize_launch_target(raw: str) -> Option<str> {
+    let s = raw.trim()
+    if s.len() >= 2u64 && s.byte(0u64) == 34u8 && s.byte(s.len() - 1u64) == 34u8 {
+        s = s[1u64..s.len() - 1u64].trim()
+    }
+    if s.is_empty() || s.starts_with("--") { return .None }
+    if has_scheme_ci(s, "https://") {
+        return .Some(lowercase_scheme_prefix(s, 8u64))
+    }
+    if has_scheme_ci(s, "http://") {
+        return .Some(lowercase_scheme_prefix(s, 7u64))
+    }
+    if has_scheme_ci(s, "file://") {
+        return .Some(lowercase_scheme_prefix(s, 7u64))
+    }
+    if has_scheme_ci(s, "aeven://") {
+        return .Some(lowercase_scheme_prefix(s, 8u64))
+    }
+    if is_windows_abs_path(s) {
+        return .Some(windows_path_to_file_url(s))
+    }
+    if !s.contains(" ") {
+        match resolve_omnibox(s, SearchEngine.Google) {
+            OmniboxResolution.Navigate { url } => return .Some(url)
+            OmniboxResolution.Internal { url } => return .Some(url)
+            OmniboxResolution.Search { .. } => return .None
+        }
+    }
+    .None
+}
+
+pub fn extract_launch_urls(args: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < args.len {
+        let a = args[i]
+        if a == "--data-dir" {
+            i += 2u64
+            continue
+        }
+        if a.starts_with("--") {
+            i += 1u64
+            continue
+        }
+        if normalize_launch_target(a) is .Some(u) {
+            out.push(move u)
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn match_prefix_suffix(cand: str, q_lower: str) -> str {
+    let cand_lower = ascii_lower(cand)
+    if cand_lower.starts_with(q_lower) && cand.len() > q_lower.len() {
+        let suffix = cand[q_lower.len()..cand.len()]
+        if suffix == "/" {
+            return ""
+        }
+        return suffix.clone()
+    }
+    ""
+}
+
+pub fn inline_autocomplete_suffix(query: str, suggestions: [Suggestion]) -> str {
+    let trimmed = query.trim()
+    if trimmed.is_empty() || trimmed.contains(" ") {
+        return ""
+    }
+    let q_lower = ascii_lower(trimmed)
+    for i in 0u64..suggestions.len() {
+        let url = suggestions[i].url
+        let no_scheme = if has_scheme_ci(url, "https://") {
+            url[8u64..url.len()].clone()
+        } else if has_scheme_ci(url, "http://") {
+            url[7u64..url.len()].clone()
+        } else {
+            url.clone()
+        }
+
+        let s1 = match_prefix_suffix(no_scheme, q_lower)
+        if !s1.is_empty() {
+            return s1
+        }
+
+        if has_scheme_ci(no_scheme, "www.") {
+            let no_www = no_scheme[4u64..no_scheme.len()].clone()
+            let s2 = match_prefix_suffix(no_www, q_lower)
+            if !s2.is_empty() {
+                return s2
+            }
+        }
+    }
+    ""
+}
+
+pub fn step_suggestion_index(current: i64, count: u64, delta: i64) -> i64 {
+    if count == 0u64 { return -1i64 }
+    let n = count.to_i64()
+    if delta > 0i64 {
+        if current < 0i64 { 0i64 }
+        else if current + 1i64 >= n { -1i64 }
+        else { current + 1i64 }
+    } else if delta < 0i64 {
+        if current < 0i64 { n - 1i64 }
+        else if current == 0i64 { -1i64 }
+        else { current - 1i64 }
+    } else {
+        if current >= 0i64 && current < n { current }
+        else { -1i64 }
+    }
+}

@@ -1,0 +1,108 @@
+namespace core
+
+pub struct BlockedDomainEntry {
+    pub host: str
+    pub count: u64
+}
+
+pub struct TabGroup {
+    pub id: u64
+    pub title: str
+    pub color: str = "accent"
+    pub collapsed: bool = false
+}
+
+pub struct TabState {
+    pub id: u64
+    pub url: str
+    pub title: str
+    pub pinned: bool = false
+    pub group_id: u64 = 0u64
+    pub audible: bool = false
+    pub muted: bool = false
+    pub zoom_pct: u32 = 100u32
+    pub loading: bool = false
+    pub hibernated: bool = false
+    pub can_go_back: bool = false
+    pub can_go_forward: bool = false
+    pub last_active_ms: u64 = 0u64
+    pub blocked_count: u64 = 0u64
+    pub blocked_hosts: Vec<str> = []
+    pub blocked_entries: Vec<BlockedDomainEntry> = []
+    pub webview_alive: bool = false
+}
+
+pub struct ClosedTab {
+    pub url: str
+    pub title: str
+    pub pinned: bool = false
+    pub index: u64 = 0u64
+}
+
+pub fn clamp_zoom_pct(pct: u32) -> u32 {
+    if pct < 25u32 { 25u32 }
+    else if pct > 500u32 { 500u32 }
+    else { pct }
+}
+
+pub fn step_zoom_pct(current: u32, delta: i32) -> u32 {
+    if delta == 0i32 { return 100u32 }
+    let steps: [u32; 17] = [
+        25u32, 33u32, 50u32, 67u32, 75u32, 80u32, 90u32,
+        100u32, 110u32, 125u32, 150u32, 175u32, 200u32,
+        250u32, 300u32, 400u32, 500u32,
+    ]
+    let cur = clamp_zoom_pct(current)
+    if delta > 0i32 {
+        for i in 0u64..17u64 {
+            if steps[i] > cur { return steps[i] }
+        }
+        500u32
+    } else {
+        let best = 25u32
+        for i in 0u64..17u64 {
+            if steps[i] < cur { best = steps[i] }
+        }
+        best
+    }
+}
+
+@derive(Copy)
+pub struct HibernationConfig {
+    pub timeout_ms: u64 = 600_000u64
+}
+
+pub fn is_hibernation_eligible(
+    tab: TabState,
+    is_active: bool,
+    now_ms: u64,
+    cfg: HibernationConfig,
+) -> bool {
+    if cfg.timeout_ms == 0u64 ||
+        is_active ||
+        tab.pinned ||
+        tab.audible ||
+        tab.hibernated ||
+        !tab.webview_alive ||
+        is_internal_url(tab.url)
+    {
+        return false
+    }
+    now_ms >= tab.last_active_ms && (now_ms - tab.last_active_ms) >= cfg.timeout_ms
+}
+
+pub fn collect_hibernation_candidates(
+    tabs: [TabState],
+    active_tab_id: u64,
+    now_ms: u64,
+    cfg: HibernationConfig,
+) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..tabs.len() {
+        let tab = tabs[i]
+        if is_hibernation_eligible(tab, tab.id == active_tab_id, now_ms, cfg) {
+            out.push(tab.id)
+        }
+    }
+    out
+}

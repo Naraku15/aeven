@@ -1,0 +1,7 @@
+﻿target/
+*.exe
+*.pdb
+*.obj
+*.ilk
+vendor/webview2/*.nupkg
+vendor/webview2/tmp/

@@ -1,0 +1,405 @@
+namespace shields
+
+pub const KIND_ALL: u32 = 0u32
+pub const KIND_SCRIPT: u32 = 1u32
+pub const KIND_XHR: u32 = 2u32
+pub const KIND_IMAGE: u32 = 4u32
+pub const KIND_SUBDOCUMENT: u32 = 8u32
+pub const KIND_STYLESHEET: u32 = 16u32
+pub const KIND_FONT: u32 = 32u32
+pub const KIND_MEDIA: u32 = 64u32
+pub const KIND_OTHER: u32 = 128u32
+pub const KIND_ALL_BITS: u32 = 255u32
+
+pub fn kind_bit(kind: ResourceKind) -> u32 {
+    match kind {
+        ResourceKind.Script => KIND_SCRIPT
+        ResourceKind.Xhr => KIND_XHR
+        ResourceKind.Image => KIND_IMAGE
+        ResourceKind.Subdocument => KIND_SUBDOCUMENT
+        ResourceKind.Stylesheet => KIND_STYLESHEET
+        ResourceKind.Font => KIND_FONT
+        ResourceKind.Media => KIND_MEDIA
+        ResourceKind.Other => KIND_OTHER
+        _ => 0u32
+    }
+}
+
+pub fn kind_matches(mask: u32, kind: ResourceKind) -> bool {
+    if mask == KIND_ALL {
+        return true
+    }
+    let bit = kind_bit(kind)
+    if bit == 0u32 {
+        return false
+    }
+    (mask & bit) != 0u32
+}
+
+@derive(Eq, Show)
+pub struct NetworkRule {
+    pub id: u32
+    pub domain: str
+    pub path_prefix: str = ""
+    pub is_exception: bool
+    pub third_party_only: bool
+    pub first_party_only: bool = false
+    pub aggressive_only: bool
+    pub kind_mask: u32
+    pub exclude_kind_mask: u32 = 0u32
+}
+
+@derive(Eq, Show)
+pub struct CosmeticRule {
+    pub domains: Vec<str>
+    pub selector: str
+}
+
+@derive(Eq, Show)
+pub enum ParsedRule {
+    Ignore
+    Network { rule: NetworkRule }
+    Cosmetic { rule: CosmeticRule }
+}
+
+priv fn normalize_rule_domain(raw: str) -> str {
+    let s = std.text.ascii_lower_str(raw.trim())
+    let end = s.len()
+    while end > 0u64 && s.byte(end - 1u64) == 46u8 {
+        end -= 1u64
+    }
+    if end == 0u64 || !s.is_char_boundary(end) {
+        return ""
+    }
+    let out = s[0u64..end].clone()
+    if out.contains("/") || out.contains(" ") || out.contains("*") || out.byte(0u64) == 46u8 {
+        return ""
+    }
+    out
+}
+
+pub fn is_unsafe_cosmetic_selector(selector: str) -> bool {
+    if selector.is_empty() || selector.contains("{") || selector.contains("}") || selector.contains("\n") || selector.contains("\r") {
+        return true
+    }
+    let lo = std.text.ascii_lower_str(selector)
+    lo.contains(":-abp-")
+        || lo.contains(":has-text(")
+        || lo.contains(":xpath(")
+        || lo.contains(":matches-css")
+        || lo.contains(":matches-path(")
+        || lo.contains(":upward(")
+        || lo.contains(":remove(")
+        || lo.contains(":remove-attr(")
+        || lo.contains(":remove-class(")
+        || lo.contains(":style(")
+        || lo.contains("+js(")
+        || lo.contains(":watch-attr(")
+        || lo.contains(":min-text-length(")
+        || lo.contains(":others(")
+        || lo.contains(":shadow(")
+}
+
+priv fn parse_cosmetic_line(line: str) -> ParsedRule {
+    // Ignore cosmetic exception rules like "#@#"
+    if line.contains("#@#") {
+        return ParsedRule.Ignore
+    }
+    let pos = line.find("##") catch { NotFound => line.len() }
+    if pos >= line.len() || !line.is_char_boundary(pos) {
+        return ParsedRule.Ignore
+    }
+    let sel_start = pos + 2u64
+    if sel_start >= line.len() || !line.is_char_boundary(sel_start) {
+        return ParsedRule.Ignore
+    }
+    let selector = line[sel_start..line.len()].trim()
+    if is_unsafe_cosmetic_selector(selector) {
+        return ParsedRule.Ignore
+    }
+
+    let domains: Vec<str> = []
+    if pos > 0u64 {
+        let dom_part = line[0u64..pos].clone()
+        let parts = dom_part.split(",")
+        for i in 0u64..parts.len() {
+            let item = parts[i].trim()
+            if item.is_empty() || item.starts_with("~") {
+                continue
+            }
+            let d = normalize_rule_domain(item)
+            if !d.is_empty() {
+                domains.push(move d)
+            }
+        }
+        if domains.is_empty() {
+            return ParsedRule.Ignore
+        }
+    }
+
+    ParsedRule.Cosmetic {
+        rule: CosmeticRule {
+            domains: move domains
+            selector: move selector
+        }
+    }
+}
+
+priv fn is_hard_rejected_option(opt: str) -> bool {
+    opt.contains("=")
+        || opt == "popup"
+        || opt == "popunder"
+        || opt == "badfilter"
+        || opt == "generichide"
+        || opt == "ghide"
+        || opt == "genericblock"
+        || opt == "document"
+        || opt == "doc"
+        || opt == "elemhide"
+        || opt == "ehide"
+        || opt == "specifichide"
+        || opt == "shide"
+        || opt == "cname"
+        || opt == "all"
+}
+
+priv fn is_unsupported_positive_kind(opt: str) -> bool {
+    opt == "object"
+        || opt == "object-subrequest"
+        || opt == "ping"
+        || opt == "beacon"
+        || opt == "websocket"
+        || opt == "webrtc"
+        || opt == "dtd"
+        || opt == "xbl"
+}
+
+priv fn is_unsupported_negated_kind(opt: str) -> bool {
+    opt == "~object"
+        || opt == "~object-subrequest"
+        || opt == "~ping"
+        || opt == "~beacon"
+        || opt == "~websocket"
+        || opt == "~webrtc"
+        || opt == "~popup"
+        || opt == "~document"
+        || opt == "~doc"
+}
+
+/// Parses a single EasyList / EasyPrivacy filter line.
+pub fn parse_filter_line(line: str, rule_id: u32) -> ParsedRule {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        return ParsedRule.Ignore
+    }
+    if trimmed.starts_with("!") || trimmed.starts_with("[Adblock") {
+        return ParsedRule.Ignore
+    }
+
+    // Ignore cosmetic exceptions and extended cosmetic/scriptlet rules
+    if trimmed.contains("#@#")
+        || trimmed.contains("#?#")
+        || trimmed.contains("#$#")
+        || trimmed.contains("#@$#")
+    {
+        return ParsedRule.Ignore
+    }
+
+    // Cosmetic rules: "##selector" or "d1,d2##selector"
+    if trimmed.contains("##") {
+        return parse_cosmetic_line(trimmed)
+    }
+
+    // Network rules: "@@||domain[/path][^][$opts]" or "||domain[/path][^][$opts]"
+    let is_exception = false
+    let rest = trimmed
+    if rest.starts_with("@@||") {
+        is_exception = true
+        rest = rest[4u64..rest.len()].clone()
+    } else if rest.starts_with("||") {
+        rest = rest[2u64..rest.len()].clone()
+    } else {
+        return ParsedRule.Ignore
+    }
+
+    // Split optional "$options"
+    let dollar_pos = rest.find("$") catch { NotFound => rest.len() }
+    if !rest.is_char_boundary(dollar_pos) {
+        return ParsedRule.Ignore
+    }
+    let pattern_part = rest[0u64..dollar_pos]
+    let opts_part = if dollar_pos < rest.len() {
+        rest[dollar_pos + 1u64..rest.len()].clone()
+    } else {
+        ""
+    }
+
+    // Split domain and optional path at first '/' or '^'
+    let slash_pos = pattern_part.find("/") catch { NotFound => pattern_part.len() }
+    let caret_pos = pattern_part.find("^") catch { NotFound => pattern_part.len() }
+    let sep_pos = if slash_pos < caret_pos { slash_pos } else { caret_pos }
+    if !pattern_part.is_char_boundary(sep_pos) {
+        return ParsedRule.Ignore
+    }
+
+    let dom_raw = pattern_part[0u64..sep_pos].clone()
+    let domain = normalize_rule_domain(dom_raw)
+    if domain.is_empty() {
+        return ParsedRule.Ignore
+    }
+
+    let path_prefix = ""
+    if sep_pos < pattern_part.len() {
+        if slash_pos < caret_pos {
+            // Pattern has "/path..."
+            let raw_path = pattern_part[slash_pos..pattern_part.len()].clone()
+            let end = raw_path.len()
+            while end > 0u64 && (raw_path.byte(end - 1u64) == 94u8 || raw_path.byte(end - 1u64) == 42u8) {
+                end -= 1u64
+            }
+            if !raw_path.is_char_boundary(end) {
+                return ParsedRule.Ignore
+            }
+            let cleaned_path = raw_path[0u64..end].clone()
+            if cleaned_path.len() > 1u64 {
+                let star_pos = cleaned_path.find("*") catch { NotFound => cleaned_path.len() }
+                let mid_caret = cleaned_path.find("^") catch { NotFound => cleaned_path.len() }
+                let wild_pos = if star_pos < mid_caret { star_pos } else { mid_caret }
+                if wild_pos < cleaned_path.len() {
+                    if wild_pos >= 4u64 && cleaned_path.is_char_boundary(wild_pos) {
+                        path_prefix = cleaned_path[0u64..wild_pos].clone()
+                    } else {
+                        return ParsedRule.Ignore
+                    }
+                } else {
+                    path_prefix = cleaned_path
+                }
+            }
+        } else {
+            // Separator is '^': allow trailing '^' only (ignore complex post-caret patterns)
+            if caret_pos + 1u64 < pattern_part.len() {
+                return ParsedRule.Ignore
+            }
+        }
+    }
+
+    let third_party_only = false
+    let first_party_only = false
+    let aggressive_only = false
+    let pos_kind_mask: u32 = 0u32
+    let exclude_kind_mask: u32 = 0u32
+    let has_positive_kind = false
+    let has_negated_kind = false
+    let has_unsupported_positive_kind = false
+
+    if !opts_part.is_empty() {
+        let opts = opts_part.split(",")
+        for i in 0u64..opts.len() {
+            let opt = std.text.ascii_lower_str(opts[i].trim())
+            if opt.is_empty() {
+                continue
+            }
+            if is_hard_rejected_option(opt) {
+                return ParsedRule.Ignore
+            }
+            if opt == "third-party" || opt == "3p" {
+                third_party_only = true
+            } else if opt == "~third-party" || opt == "first-party" || opt == "1p" {
+                first_party_only = true
+            } else if opt == "aggressive" {
+                aggressive_only = true
+            } else if opt == "important" || opt == "match-case" || opt == "~match-case" {
+                // Accepted modifier; no extra filter constraint needed
+            } else if opt == "script" {
+                pos_kind_mask = pos_kind_mask | KIND_SCRIPT
+                has_positive_kind = true
+            } else if opt == "xhr" || opt == "xmlhttprequest" || opt == "fetch" {
+                pos_kind_mask = pos_kind_mask | KIND_XHR
+                has_positive_kind = true
+            } else if opt == "image" {
+                pos_kind_mask = pos_kind_mask | KIND_IMAGE
+                has_positive_kind = true
+            } else if opt == "subdocument" || opt == "frame" {
+                pos_kind_mask = pos_kind_mask | KIND_SUBDOCUMENT
+                has_positive_kind = true
+            } else if opt == "stylesheet" || opt == "css" {
+                pos_kind_mask = pos_kind_mask | KIND_STYLESHEET
+                has_positive_kind = true
+            } else if opt == "font" {
+                pos_kind_mask = pos_kind_mask | KIND_FONT
+                has_positive_kind = true
+            } else if opt == "media" {
+                pos_kind_mask = pos_kind_mask | KIND_MEDIA
+                has_positive_kind = true
+            } else if opt == "other" {
+                pos_kind_mask = pos_kind_mask | KIND_OTHER
+                has_positive_kind = true
+            } else if opt == "~script" {
+                exclude_kind_mask = exclude_kind_mask | KIND_SCRIPT
+                has_negated_kind = true
+            } else if opt == "~xhr" || opt == "~xmlhttprequest" || opt == "~fetch" {
+                exclude_kind_mask = exclude_kind_mask | KIND_XHR
+                has_negated_kind = true
+            } else if opt == "~image" {
+                exclude_kind_mask = exclude_kind_mask | KIND_IMAGE
+                has_negated_kind = true
+            } else if opt == "~subdocument" || opt == "~frame" {
+                exclude_kind_mask = exclude_kind_mask | KIND_SUBDOCUMENT
+                has_negated_kind = true
+            } else if opt == "~stylesheet" || opt == "~css" {
+                exclude_kind_mask = exclude_kind_mask | KIND_STYLESHEET
+                has_negated_kind = true
+            } else if opt == "~font" {
+                exclude_kind_mask = exclude_kind_mask | KIND_FONT
+                has_negated_kind = true
+            } else if opt == "~media" {
+                exclude_kind_mask = exclude_kind_mask | KIND_MEDIA
+                has_negated_kind = true
+            } else if opt == "~other" {
+                exclude_kind_mask = exclude_kind_mask | KIND_OTHER
+                has_negated_kind = true
+            } else if is_unsupported_negated_kind(opt) {
+                has_negated_kind = true
+            } else if is_unsupported_positive_kind(opt) {
+                has_unsupported_positive_kind = true
+            } else {
+                // Unknown option: never widen into a KIND_ALL wildcard blocker
+                return ParsedRule.Ignore
+            }
+        }
+    }
+
+    if third_party_only && first_party_only {
+        return ParsedRule.Ignore
+    }
+    if has_unsupported_positive_kind && !has_positive_kind {
+        return ParsedRule.Ignore
+    }
+
+    let kind_mask: u32 = KIND_ALL
+    if has_positive_kind {
+        kind_mask = pos_kind_mask & (KIND_ALL_BITS ^ exclude_kind_mask)
+        if kind_mask == 0u32 {
+            return ParsedRule.Ignore
+        }
+    } else if has_negated_kind {
+        kind_mask = KIND_ALL_BITS ^ exclude_kind_mask
+        if kind_mask == 0u32 {
+            return ParsedRule.Ignore
+        }
+    }
+
+    ParsedRule.Network {
+        rule: NetworkRule {
+            id: rule_id
+            domain: move domain
+            path_prefix: move path_prefix
+            is_exception: is_exception
+            third_party_only: third_party_only
+            first_party_only: first_party_only
+            aggressive_only: aggressive_only
+            kind_mask: kind_mask
+            exclude_kind_mask: exclude_kind_mask
+        }
+    }
+}
